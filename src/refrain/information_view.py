@@ -9,26 +9,32 @@ import platform
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 from types import MappingProxyType
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import ApplicationConfiguration, PreparedImageVariantKey
-from .geometry import ResolvedOutputSpecification
+from .config import ApplicationConfiguration, LayerAnchor, PreparedImageVariantKey
+from .geometry import PresentationInsets, ResolvedOutputSpecification
 from .persistence import ResolvedFont
-from .preparation import DailyImagePreparationError, _prepare_uncommitted_literary_images
-from .renderer import CompositionVisibility, LiteraryComposition, layout_composition, render_reveal_stages
+from .preparation import (
+    DailyImagePreparationError,
+    InternalGraphicalLayer,
+    _prepare_uncommitted_literary_images,
+    prepare_internal_presentation,
+)
+from .renderer import CompositionVisibility, LiteraryComposition
 
 _LOGGER = logging.getLogger(__name__)
-_DESIGN_SIZE = (1600, 1200)
-_PAPER = "#FAF9F5"
-_INK = "#26332E"
+_PAPER = (255, 255, 255)
 _MUTED = "#65716B"
 _BUILD_VERSION = re.compile(r"v?\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,24})?\Z")
 _COMMIT_HASH = re.compile(r"[0-9a-fA-F]{7,40}\Z")
-_REGION_MARGIN = 32
+_REGION_MARGIN = 64
+_LAYER_SIZE = (1400, 420)
+_INSETS = PresentationInsets(320, 320, 420, 420)
 _MIN_SUPPORTING_FONT_SIZE = 12
 _QUOTATION = (
     "“The world is already full of remarkable things; we don't necessarily need to make them louder, "
@@ -151,178 +157,65 @@ def _draw_fitted_text(
     raise ValueError(f"information text does not fit its allocated region: {text!r}")
 
 
-def _prepare_information_view_for_specification(
-    configuration: ApplicationConfiguration,
-    output_specification: ResolvedOutputSpecification,
-) -> Image.Image:
-    """Render one complete information image for an explicit output specification."""
-    if not isinstance(configuration, ApplicationConfiguration):
-        raise InformationViewPreparationError("configuration must be an ApplicationConfiguration")
+def _information_layers(
+    configuration: ApplicationConfiguration, supporting_font: ResolvedFont, stack: ExitStack
+) -> tuple[InternalGraphicalLayer, ...]:
+    images = [stack.enter_context(Image.new("RGBA", _LAYER_SIZE)) for _ in range(4)]
+    upper_left, upper_right, lower_left, lower_right = images
+    left = _REGION_MARGIN
+    right = _LAYER_SIZE[0] - _REGION_MARGIN
 
-    background: Image.Image | None = None
-    image: Image.Image | None = None
-    logo: Image.Image | None = None
-    refrain_logo: Image.Image | None = None
-    try:
-        quotation_font = _read_font("lora")
-        supporting_font = _read_font("source-sans-3")
-        background = Image.new("RGB", _DESIGN_SIZE, _PAPER)
-        draw = ImageDraw.Draw(background)
+    def logo(image: Image.Image, filename: str, position: tuple[int, int], *, align_right: bool = False) -> bool:
+        asset = _read_logo(filename)
+        if asset is None:
+            return False
+        with asset:
+            asset.thumbnail((600, 100), Image.Resampling.LANCZOS)
+            x, y = position
+            image.paste(asset, (x - asset.width if align_right else x, y))
+        return True
 
-        top = _REGION_MARGIN
-        left = _REGION_MARGIN
-        right = _DESIGN_SIZE[0] - _REGION_MARGIN
-        corner_width = 530
-
-        # Upper-left corner
-        refrain_logo = _read_logo("refrain-logo.png")
-        if refrain_logo is not None:
-            refrain_logo.thumbnail((300, 40), Image.Resampling.LANCZOS)
-            background.paste(refrain_logo, (left, top), refrain_logo)
-        else:
-            fallback_font = ImageFont.truetype(
-                io.BytesIO(quotation_font.data),
-                size=34,
-            )
-            draw.text((left, top), "Refrain", font=fallback_font, fill=_INK)
-        top_offset = top + 44
+    def text(image: Image.Image, value: str, top: int, height: int, size: int, *, align_right: bool = False) -> None:
         _draw_fitted_text(
-            draw,
-            "Made for a quieter kind of noticing.",
+            ImageDraw.Draw(image),
+            value,
             supporting_font.data,
-            (left, top_offset, left + corner_width, top_offset + 32),
-            preferred_size=14,
+            (left, top, right, top + height),
+            preferred_size=size,
             fill=_MUTED,
-        )
-        runtime, build = _runtime_information()
-        version_text = f"Version {_application_version()}"
-        if build:
-            version_text = f"{version_text} · build {build}"
-        top_offset = top_offset + 24
-        _draw_fitted_text(
-            draw,
-            version_text,
-            supporting_font.data,
-            (left + 1, top_offset, left + corner_width + 1, top_offset + 32),
-            preferred_size=14,
-            fill=_MUTED,
+            right_align=align_right,
         )
 
-        # Upper-Right Corner
-        egg_font = ImageFont.truetype(io.BytesIO(supporting_font.data), size=12)
-        egg_width = int(egg_font.getlength("1672"))
-        draw.text((right - egg_width, top), "1672", font=egg_font, fill="#AEB6B0")
+    if not logo(upper_left, "refrain-logo.png", (left, 64)):
+        text(upper_left, "Refrain", 64, 100, 72)
+    text(upper_left, "Made for a quieter kind of noticing.", 180, 64, 52)
+    runtime, build = _runtime_information()
+    version_text = f"Version {_application_version()}"
+    if build:
+        version_text += f" · build {build}"
+    text(upper_left, version_text, 250, 90, 50)
 
-        # Lower-Left Corner
-        top_offset = 1064
-        _draw_fitted_text(
-            draw,
-            "RUNNING ON",
-            supporting_font.data,
-            (left, top_offset, left + corner_width, top_offset + 32),
-            preferred_size=13,
-            fill=_MUTED,
-        )
-        top_offset = top_offset + 22
-        if runtime:
-            _draw_fitted_text(
-                draw,
-                runtime,
-                supporting_font.data,
-                (left, top_offset, left + corner_width, top_offset + 32),
-                preferred_size=18,
-                fill=_MUTED,
-            )
-        top_offset = top_offset + 36
-        _draw_fitted_text(
-            draw,
-            "DISPLAY BACKENDS",
-            supporting_font.data,
-            (left, top_offset, left + corner_width, top_offset + 32),
-            preferred_size=13,
-            fill=_MUTED,
-        )
-        backend_names = ", ".join(backend.type.upper() for backend in configuration.display_backends)
-        top_offset = top_offset + 22
-        if backend_names:
-            _draw_fitted_text(
-                draw,
-                backend_names,
-                supporting_font.data,
-                (left, top_offset, left + corner_width, top_offset + 32),
-                preferred_size=18,
-                fill=_MUTED,
-            )
+    marker_font = ImageFont.truetype(io.BytesIO(supporting_font.data), size=42)
+    ImageDraw.Draw(upper_right).text((right, 64), "1672", font=marker_font, fill="#AEB6B0", anchor="rt")
 
-        # Lower-right corner
-        top_offset = 1084
-        logo = _read_logo("controlforge-logo.png")
-        if logo is not None:
-            logo.thumbnail((260, 40), Image.Resampling.LANCZOS)
-            background.paste(logo, (right - logo.width, top_offset), logo)
-        top_offset = top_offset + 44
-        _draw_fitted_text(
-            draw,
-            "github.com/ControlForgeHQ/refrain",
-            supporting_font.data,
-            (right - corner_width, top_offset, right, top_offset + 32),
-            preferred_size=14,
-            fill=_MUTED,
-            right_align=True,
-        )
-        top_offset = top_offset + 24
-        _draw_fitted_text(
-            draw,
-            "© 2026 Edward Wright",
-            supporting_font.data,
-            (right - corner_width, top_offset, right, top_offset + 32),
-            preferred_size=14,
-            fill=_MUTED,
-            right_align=True,
-        )
+    text(lower_left, "RUNNING ON", 64, 55, 42)
+    if runtime:
+        text(lower_left, runtime, 120, 80, 52)
+    text(lower_left, "DISPLAY BACKENDS", 220, 55, 42)
+    backend_names = ", ".join(backend.type.upper() for backend in configuration.display_backends)
+    if backend_names:
+        text(lower_left, backend_names, 275, 80, 52)
 
-        # Quotation
-        composition = LiteraryComposition(quotation=_QUOTATION, attribution=_ATTRIBUTION)
-        layout = layout_composition(
-            composition,
-            quotation_font,
-            (160, 300, 1440, 900),
-            _DESIGN_SIZE,
-            min_font_size=42,
-            max_font_size=56,
-            presentation_style="centered",
-        )
-        rendered = render_reveal_stages(
-            background,
-            quotation_font,
-            layout,
-            (CompositionVisibility(quotation=True, attribution=True),),
-        )
-        background.close()
-        background = None
-        image = rendered[0]
-        if image.size != output_specification.presentation_canvas_size:
-            resized = image.resize(output_specification.presentation_canvas_size, Image.Resampling.LANCZOS)
-            image.close()
-            image = resized
-        if image.size != output_specification.requested_output_size:
-            resized = image.resize(output_specification.requested_output_size, Image.Resampling.LANCZOS)
-            image.close()
-            image = resized
-        draw = ImageDraw.Draw(image)
+    if not logo(lower_right, "controlforge-logo.png", (right, 98), align_right=True):
+        text(lower_right, "ControlForge", 98, 90, 64, align_right=True)
+    text(lower_right, "github.com/ControlForgeHQ/refrain", 220, 65, 50, align_right=True)
+    text(lower_right, "© 2026 Edward Wright", 290, 65, 50, align_right=True)
 
-        return image
-    except Exception as error:
-        if background is not None:
-            background.close()
-        if image is not None:
-            image.close()
-        raise InformationViewPreparationError(f"cannot prepare information view: {error}") from error
-    finally:
-        if logo is not None:
-            logo.close()
-        if refrain_logo is not None:
-            refrain_logo.close()
+    anchors = (("left", "top"), ("right", "top"), ("left", "bottom"), ("right", "bottom"))
+    return tuple(
+        InternalGraphicalLayer(image, "anchor", scale="none", anchor=LayerAnchor(horizontal, vertical))
+        for image, (horizontal, vertical) in zip(images, anchors, strict=True)
+    )
 
 
 def prepare_information_view(
@@ -334,18 +227,39 @@ def prepare_information_view(
         not isinstance(specification, ResolvedOutputSpecification) for specification in output_specifications
     ):
         raise InformationViewPreparationError("output_specifications must be a nonempty sequence of resolved values")
+    if not isinstance(configuration, ApplicationConfiguration):
+        raise InformationViewPreparationError("configuration must be an ApplicationConfiguration")
     images: dict[ResolvedOutputSpecification, tuple[Image.Image, ...]] = {}
     try:
-        for specification in sorted(
-            set(output_specifications),
-            key=lambda item: (item.aspect_ratio, item.requested_output_size),
-        ):
-            images[specification] = (_prepare_information_view_for_specification(configuration, specification),)
-    except Exception:
+        with ExitStack() as stack:
+            quotation_font = _read_font("lora")
+            supporting_font = _read_font("source-sans-3")
+            layers = _information_layers(configuration, supporting_font, stack)
+            for specification in sorted(
+                set(output_specifications),
+                key=lambda item: (item.aspect_ratio, item.requested_output_size),
+            ):
+                image = prepare_internal_presentation(
+                    LiteraryComposition(quotation=_QUOTATION, attribution=_ATTRIBUTION),
+                    CompositionVisibility(quotation=True, attribution=True),
+                    specification,
+                    quotation_font=quotation_font,
+                    source_font=quotation_font,
+                    attribution_font=quotation_font,
+                    background_color=_PAPER,
+                    text_color=(0, 0, 0),
+                    layers=layers,
+                    insets=_INSETS,
+                    min_font_size=84,
+                    max_font_size=136,
+                    presentation_style="centered",
+                )
+                images[specification] = (image,)
+    except Exception as error:
         for stages in images.values():
             for image in stages:
                 image.close()
-        raise
+        raise InformationViewPreparationError(f"cannot prepare information view: {error}") from error
     return MappingProxyType(images)
 
 
