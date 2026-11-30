@@ -172,7 +172,7 @@ def _information_layers(
         with asset:
             asset.thumbnail((600, 100), Image.Resampling.LANCZOS)
             x, y = position
-            image.paste(asset, (x - asset.width if align_right else x, y), asset)
+            image.paste(asset, (x - asset.width if align_right else x, y))
         return True
 
     def text(image: Image.Image, value: str, top: int, height: int, size: int, *, align_right: bool = False) -> None:

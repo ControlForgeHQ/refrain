@@ -153,6 +153,28 @@ def test_missing_logo_does_not_prevent_information_view_rendering(
         image.close()
 
 
+def test_branding_preserves_alpha_through_composition(configuration, monkeypatch) -> None:
+    color = (24, 80, 160)
+
+    def synthetic_logo(filename: str) -> Image.Image:
+        image = Image.new("RGBA", (60, 60))
+        draw = ImageDraw.Draw(image)
+        for index, alpha in enumerate((0, 128, 255)):
+            draw.rectangle((index * 20, 0, index * 20 + 19, 59), fill=(*color, alpha))
+        return image
+
+    monkeypatch.setattr(information_view, "_read_logo", synthetic_logo)
+    specification = ResolvedOutputSpecification("16:10", (3840, 2400))
+    image = information_view.prepare_information_view(configuration, (specification,))[specification][0]
+    try:
+        for left, top in ((64, 64), (3840 - 64 - 60, 2400 - 420 + 98)):
+            for index, alpha in enumerate((0, 128, 255)):
+                expected = tuple((channel * alpha + 255 * (255 - alpha) + 127) // 255 for channel in color)
+                assert image.getpixel((left + index * 20 + 10, top + 20)) == expected
+    finally:
+        image.close()
+
+
 def test_omits_unavailable_optional_runtime_details(configuration, monkeypatch) -> None:
     configuration = replace(
         configuration,
@@ -218,7 +240,7 @@ def test_optional_build_metadata_requires_a_bounded_release_or_commit_identifier
     assert information_view._runtime_information()[1] == "abcdef012345"
 
 
-def test_fitted_technical_text_wraps_long_network_values_without_overflow() -> None:
+def test_fitted_supporting_text_wraps_long_values_without_overflow() -> None:
     font_data = ImageFont.load_default(size=20).font_bytes
     image = Image.new("RGB", (560, 140), "white")
     try:
