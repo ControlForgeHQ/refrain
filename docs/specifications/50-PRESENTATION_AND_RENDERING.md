@@ -960,6 +960,32 @@ Physical validation must compare representative viewer-processed previews with t
 
 Hardware-independent conversion tests do not establish physical panel correctness.
 
+## Internal presentation preparation
+
+Refrain supports internal presentations with application-supplied literary content, artistic settings, and presentation resources.
+
+Internal presentation preparation uses explicitly supplied artistic settings and resources instead of ordinary canonical resource selection, configuration-derived artistic preferences, and destination artistic overrides.
+
+Internally supplied resources may include runtime-generated graphical layers. These resources use the existing composition and transformation semantics without participating in ordinary resource discovery or pool membership.
+
+Internal presentations use the shared rendering facilities, including aspect-specific design geometry, graphical composition, literary fitting, presentation-canvas composition, and final output sizing.
+
+Honor the resolved destination output specification and normal backend-specific visual conversion.
+
+Internal presentation preparation must be reusable independently of any particular internal presentation. Shared preparation and rendering behavior must not depend on the identity of an internal presentation.
+
+The calling component owns content, artistic settings, visibility, resource lifetime, and presentation lifecycle. Internal presentation preparation does not itself establish selection, persistence, scheduling, or publication behavior.
+
+Do not introduce public content or asset schema extensions, configuration fields, or reserved resource identifiers to select internal presentation processing.
+
+Automated tests must cover:
+
+- preparation using explicitly supplied artistic settings and resources;
+- independence from configured artistic preferences and destination artistic overrides;
+- composition of internally supplied graphical layers;
+- output-dependent rendering using the shared rendering facilities;
+- preservation of ordinary presentation preparation behavior.
+
 ## Information-view composition
 
 Refrain provides an information view presenting application identity and selected runtime information in a format consistent with its quotation-based visual design.
@@ -980,15 +1006,36 @@ The curated quotation remains stable during operation and does not participate i
 
 The same exact curated quotation is used for the no-eligible-content fallback defined in [Startup and daily transitions](40-SCHEDULING_AND_APPLICATION_LIFECYCLE.md#no-eligible-content-fallback). That fallback attributes the quotation to `Forge, Refrain Development Team` and uses ordinary fully revealed literary rendering rather than the information-view layout.
 
-The information-view background generator owns branding, runtime information, and other non-literary elements.
+Prepare the information view using [Internal presentation preparation](#internal-presentation-preparation).
 
-The shared literary renderer presents the quotation and optional source and attribution using the normal composition and typography facilities.
+The information view uses one application-owned presentation definition with:
+
+- a paper-white background;
+- black literary text;
+- the bundled Lora font for literary composition;
+- centered literary presentation;
+- application-owned presentation insets and font-size bounds;
+- a non-tintable decoration containing four independently anchored graphical layers;
+- no QR.
+
+Generate the decoration layers from the existing branding assets, static supporting information, and available runtime information. Use the bundled Source Sans 3 font for supporting text.
+
+Preserve the established corner assignments:
+
+- upper left: Refrain identity, tagline, and version information;
+- upper right: existing `1672` marking;
+- lower left: platform, Python runtime, and configured backend information;
+- lower right: ControlForge identity, repository address, and copyright notice.
+
+Anchor each layer to its associated corner using the existing graphical layer transformation semantics. Preserve artwork proportions and consistent design-space edge margins across aspect ratios.
+
+Allocate presentation insets and graphical layer dimensions so that supporting information does not overlap other corner sections or the literary composition.
+
+Use normal dynamic literary fitting within the allocated literary rectangle.
 
 The literary composition remains visually primary. The information view targets approximately 70% literary presentation and 30% supporting information without imposing rigid layout proportions.
 
-Branding and runtime information must remain subordinate and must not compromise readability.
-
-The information view uses one application-owned layout.
+Supporting typography must be readable at target output resolutions. Branding and runtime information must remain subordinate and must not compromise literary readability.
 
 Runtime information is a snapshot of information available when the view is prepared, not a continuously updated monitoring interface.
 
@@ -1001,8 +1048,6 @@ Optional runtime information must be omitted gracefully when unavailable. Missin
 Prepare the information view for the required output specifications using consistent presentation-wide choices and output-dependent rendering.
 
 Each destination receives its matching complete image through normal publication facilities.
-
-Use the existing Pillow composition pipeline. Keep view-specific background generation separate from the shared quotation renderer.
 
 Render the information view as one complete fully visible image. Do not create reveal stages, committed selections, repetition records, or daily-selection cache artifacts for it.
 
@@ -1018,10 +1063,12 @@ Automated tests must cover:
 - application-owned quotation independent of the content library;
 - absence of selection, repetition-history, reveal-progress, and publication-checkpoint changes;
 - correct output specifications and backend-independent image preparation;
+- corner anchoring and separation of graphical and literary regions across supported aspect ratios;
+- independence from ordinary artistic preferences and destination artistic overrides;
 - exclusion of sensitive runtime information;
 - use of the same exact quotation for the no-eligible-content fallback without using the branded information layout.
 
-Inspect representative information-view images at target resolutions to evaluate typography, branding, information density, and visual hierarchy.
+Inspect representative information-view images at target resolutions to evaluate typography, branding, information density, corner placement, and visual hierarchy.
 
 Do not introduce a separate styling framework, plugin interface, interactive control service, or general-purpose diagnostic subsystem.
 
