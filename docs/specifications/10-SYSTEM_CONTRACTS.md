@@ -272,7 +272,7 @@ A failed post-commit operation must not cause quotation reselection or erase a v
 
 A successful reveal advancement updates authoritative operational state before synchronizing checkpoint visibility. Destination publication acknowledgement is independent of reveal progression.
 
-For each destination, image preparation uses the committed selection and completed checkpoint, then derives its effective presentation without modifying canonical artistic choices.
+For each destination, scheduled image preparation uses the committed selection and completed checkpoint, then derives its effective presentation without modifying canonical artistic choices.
 
 Complete compatible stage sets are cached independently. Destinations share images only when their output specifications and effective presentation requirements are compatible.
 

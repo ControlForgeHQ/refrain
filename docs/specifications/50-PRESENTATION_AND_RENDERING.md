@@ -2,9 +2,17 @@
 
 ## Preparation and renderer interfaces
 
+Ordinary presentation preparation uses the established artistic preference resolution and the resource validation and recovery requirements applicable to its caller. It includes scheduled daily preparation, viewer literary preparation, and preparation of the no-eligible-content fallback.
+
+Internal presentation preparation uses explicitly supplied artistic settings and resources as defined in [Internal presentation preparation](#internal-presentation-preparation).
+
+Requirements specific to committed selections, publication checkpoints, and scheduled prepared-image caches apply only to preparation associated with committed daily selections.
+
 Daily-image preparation accepts a committed daily selection record, its validated publication checkpoint, and an explicit sequence of cumulative reveal stages.
 
-Preparation resolves or recovers destination-independent artistic choices, applies destination overrides, derives effective presentation requirements, and generates complete images without accessing physical display hardware.
+Ordinary presentation preparation resolves or recovers destination-independent artistic choices, applies applicable artistic overrides, and derives effective presentation requirements.
+
+Preparation generates complete images without accessing physical display hardware.
 
 Neither preparation nor the renderer selects literary content, modifies selection or repetition history, advances reveal progress, or determines application lifecycle policy.
 
@@ -88,7 +96,9 @@ Tests must verify canonical resource precedence, deterministic randomized select
 
 ## Destination overrides
 
-Destinations derive their effective presentations from the persisted canonical presentation.
+During ordinary presentation preparation, derive each destination's effective presentation from the resolved destination-independent artistic choices and applicable destination overrides.
+
+For committed daily selections, use the artistic choices from the persisted canonical presentation.
 
 Apply only the six supported `destinations[].overrides` properties defined in [Application Configuration](../schemas/CONFIGURATION.md#destination-overrides):
 
@@ -113,7 +123,9 @@ Decoration-color overrides have no rendering effect when no effective decoration
 
 Destination QR suppression affects only that destination's rendering. It must not modify checkpoint QR declarations or affect another destination.
 
-For each destination, derive and validate the effective presentation before rendering. Record the actual effective presentation values used, including resource fallbacks, suppression, resolved fonts and faces, colors, insets, and font bounds, in its completed publication metadata. Rendered QR content is recorded separately under `content.qr` according to [Publication](../schemas/PUBLICATION.md#qr-payloads).
+For each destination, derive and validate the effective presentation before rendering.
+
+For scheduled publications, record the actual effective presentation values used, including resource fallbacks, suppression, resolved fonts and faces, colors, insets, and font bounds, in completed publication metadata. Rendered QR content is recorded separately under `content.qr` according to [Publication](../schemas/PUBLICATION.md#qr-payloads).
 
 Do not serialize override requests as substitutes for resolved effective presentation values.
 
@@ -122,6 +134,8 @@ Destinations may share prepared images only when their output specifications and
 Tests must cover every supported override, strict rejection of unsupported forms, canonical preservation, effective-value accuracy, decoration suppression, QR reevaluation, and compatible versus incompatible preparation groups.
 
 ## Font bundles, role faces and recovery
+
+The artistic font selection, role-face resolution, and resource recovery requirements in this section apply to ordinary presentation preparation. Internal presentation preparation uses explicitly supplied font resources as defined in [Internal presentation preparation](#internal-presentation-preparation).
 
 A content entry may specify a preferred font bundle, inherited by every quotation in that entry. A decoration may specify a preferred font bundle. These preferences participate in canonical selection before destination overrides.
 
@@ -271,7 +285,7 @@ Otherwise, after all presentation-canvas composition is complete, resize that en
 
 No layout, geometry calculation, text fitting, QR generation, graphical composition, diagnostic annotation, or individual-element scaling occurs after this resize.
 
-Persist the resulting complete output image as the prepared artifact.
+The resulting complete output image is the prepared image. Persistence and retention follow the requirements applicable to the calling component.
 
 Transient diagnostic geometry, including literary bounds, remains expressed in presentation-canvas coordinates. When enabled, diagnostic overlays are rendered on the presentation canvas before any final whole-image resize.
 
@@ -345,11 +359,11 @@ Resolve the literary rectangle in design-canvas coordinates, then map its edges 
 
 Do not derive literary geometry from aspect-mismatched output-image dimensions.
 
-Global presentation insets and global minimum and maximum quotation font sizes provide the applicable configuration defaults.
+For ordinary presentation preparation, global presentation insets and global minimum and maximum quotation font sizes provide the applicable configuration defaults.
 
 A selected decoration may replace the complete global inset mapping with its `presentation_insets`. Decoration manifests do not define quotation font-size bounds.
 
-Suppressing or discarding a decoration restores the global insets. Global quotation font-size bounds remain in effect.
+Suppressing or discarding a decoration during ordinary presentation preparation restores the global insets. Global quotation font-size bounds remain in effect.
 
 Background suppression does not reset geometry.
 
@@ -357,7 +371,7 @@ Insets are independent of decoration slice coordinates, PNG dimensions, and artw
 
 The resulting literary rectangle must have positive width and height and contain the complete literary composition.
 
-The renderer fits and positions text in presentation-canvas coordinates using the effective rectangle and globally configured quotation font-size bounds scaled to that canvas.
+The renderer fits and positions text in presentation-canvas coordinates using the effective rectangle and effective quotation font-size bounds scaled to that canvas.
 
 The fitting guarantee does not protect literary text from separately composited artwork or QR output. Refrain does not automatically detect or correct those overlaps.
 
@@ -532,7 +546,7 @@ For an ordinary scheduled presentation, a failure to prepare any eligible layer 
 
 Discard all successfully prepared layers belonging to that failed decoration. Do not publish a partial decoration as though it were complete.
 
-Use the normal no-decoration fallback, including global presentation insets, without changing the global quotation font-size bounds.
+During ordinary scheduled preparation, use the normal no-decoration fallback, including global presentation insets, without changing the global quotation font-size bounds.
 
 Recompute affected effective presentation requirements, including QR readiness and availability, after decoration fallback. Record the actual resulting effective presentation in completed metadata.
 
@@ -580,7 +594,7 @@ Tests must cover:
 - decoration-wide and per-layer tintability, including untinted accents;
 - recovery from an unavailable persisted decoration color, including the warning, effective black tint in completed metadata, unchanged canonical checkpoint, tint suppression, and strict reconstruction;
 - all-or-nothing decoration fallback after any eligible layer fails;
-- global-inset restoration without changing font-size bounds;
+- global-inset restoration without changing font-size bounds during ordinary decoration recovery;
 - recomputation of QR viability after decoration failure;
 - preservation of canonical choices and accurate effective metadata;
 - strict viewer and publication reconstruction errors;
@@ -590,9 +604,9 @@ Do not implement automatic QR/text collision avoidance or alter literary insets 
 
 ## Colors and tinting
 
-Text and decoration colors are resolved as palette identifiers, not embedded RGB values.
+Ordinary presentation preparation resolves text and decoration colors as palette identifiers, not embedded RGB values.
 
-Resolve one literary text color using the precedence in [Canonical resolution and resource precedence](#canonical-resolution-and-resource-precedence).
+During ordinary presentation preparation, resolve one literary text color using the precedence in [Canonical resolution and resource precedence](#canonical-resolution-and-resource-precedence).
 
 The resulting text color applies consistently to quotation, source, attribution, and associated punctuation across all reveal stages in a preparation group.
 
@@ -606,7 +620,7 @@ Decoration-wide and per-layer `tintable` values default to `true`.
 
 A layer is effectively tintable only when both its decoration and the layer permit tinting.
 
-When at least one layer is effectively tintable, resolve one decoration color using:
+During ordinary presentation preparation, when at least one layer is effectively tintable, resolve one decoration color using:
 
 1. Content-entry `decoration_color`.
 2. Selected background `decoration_color`.
@@ -616,7 +630,7 @@ When at least one layer is effectively tintable, resolve one decoration color us
 
 Select uniformly among distinct usable identifiers at the first applicable preference level.
 
-A successful color selection activates tinting; there is no independent tint-activation configuration field.
+During ordinary presentation preparation, a successful decoration-color selection activates tinting; there is no independent tint-activation configuration field.
 
 Apply the color to every effectively tintable layer, replacing RGB while preserving authored alpha, antialiasing, and transparency.
 
@@ -626,7 +640,7 @@ When no layer is effectively tintable, do not resolve or apply a decoration tint
 
 If decoration preparation fails and the decoration is discarded, effective decoration tinting is suppressed. Do not apply a decoration color to nonexistent artwork.
 
-Color fallback must not mutate the shared canonical presentation checkpoint. Completed publication metadata records the actual effective palette identifiers or the absence of an effective decoration color.
+Ordinary color fallback must not mutate the shared canonical presentation checkpoint. Completed scheduled publication metadata records the actual effective palette identifiers or the absence of an effective decoration color.
 
 Strict viewer and publication reconstruction remain subject to their explicit resource-validation requirements.
 
@@ -634,7 +648,9 @@ Tests must verify color precedence, unavailable candidates, pool membership, dup
 
 ## QR placement and conditional artwork
 
-Select the QR payload from checkpoint `content.qr` using the destination's configured audience. No matching declaration means no QR. Destination `overrides.qr: "none"` suppresses rendering without modifying the checkpoint.
+During ordinary destination preparation, select the QR payload applicable to the destination's configured audience from the resolved QR declarations. For committed daily selections, use the declarations preserved in checkpoint `content.qr`.
+
+No matching declaration means no QR. Destination `overrides.qr: "none"` suppresses rendering without modifying the checkpoint when one exists.
 
 Determine whether the selected payload can be rendered before choosing conditional decoration artwork. The resulting rendering decision must remain consistent across every reveal stage in the prepared set.
 
@@ -664,8 +680,8 @@ Effective QR availability is resolved separately for every output specification 
 
 QR is rendered only when:
 
-- the destination has a selected QR payload;
-- no destination override suppresses QR;
+- an effective QR payload is supplied for rendering;
+- no applicable artistic override suppresses QR;
 - the effective decoration's `qr_ready` value permits QR;
 - placement metadata is valid;
 - the complete allocation remains within the design canvas;
@@ -734,8 +750,6 @@ Composite QR after literary text.
 QR placement does not alter literary insets, reserve additional text space, rearrange quotation layout, or introduce QR/text collision detection.
 
 A complete compatible prepared-image cache remains reusable without reevaluating QR placement. Regeneration uses the checkpoint's preserved QR declarations and current effective destination requirements.
-
-The information view remains independent of literary QR behavior.
 
 The shared quotation renderer must not depend on a content-library entry or committed selection record. Callers supply resolved content and presentation parameters appropriate to their view.
 
@@ -974,13 +988,16 @@ Honor the resolved destination output specification and normal backend-specific 
 
 Internal presentation preparation must be reusable independently of any particular internal presentation. Shared preparation and rendering behavior must not depend on the identity of an internal presentation.
 
-The calling component owns content, artistic settings, visibility, resource lifetime, and presentation lifecycle. Internal presentation preparation does not itself establish selection, persistence, scheduling, or publication behavior.
+The calling component owns content, artistic settings, visibility, resource lifetime, resource recovery, and presentation lifecycle. Internal presentation preparation does not itself establish selection, persistence, scheduling, or publication behavior.
+
+Internal presentation preparation must report failure when explicitly supplied resources cannot be prepared. Do not implicitly apply ordinary artistic resource recovery or substitute configuration-derived artistic settings.
 
 Do not introduce public content or asset schema extensions, configuration fields, or reserved resource identifiers to select internal presentation processing.
 
 Automated tests must cover:
 
 - preparation using explicitly supplied artistic settings and resources;
+- failure reporting for unusable explicitly supplied resources without ordinary artistic resource recovery;
 - independence from configured artistic preferences and destination artistic overrides;
 - composition of internally supplied graphical layers;
 - output-dependent rendering using the shared rendering facilities;
@@ -1027,7 +1044,7 @@ Preserve the established corner assignments:
 - lower left: platform, Python runtime, and configured backend information;
 - lower right: ControlForge identity, repository address, and copyright notice.
 
-Anchor each layer to its associated corner using the existing graphical layer transformation semantics. Preserve artwork proportions and consistent design-space edge margins across aspect ratios.
+Anchor each layer to its associated corner using the existing graphical layer transformation semantics. Preserve artwork proportions and consistent design-space edge margins across aspect ratios during composition. Final output sizing follows [Image spaces and raster geometry](#image-spaces-and-raster-geometry).
 
 Allocate presentation insets and graphical layer dimensions so that supporting information does not overlap other corner sections or the literary composition.
 
@@ -1035,7 +1052,7 @@ Use normal dynamic literary fitting within the allocated literary rectangle.
 
 The literary composition remains visually primary. The information view targets approximately 70% literary presentation and 30% supporting information without imposing rigid layout proportions.
 
-Supporting typography must be readable at target output resolutions. Branding and runtime information must remain subordinate and must not compromise literary readability.
+Supporting typography must be designed for readability at representative target output resolutions. Branding and runtime information must remain subordinate and must not compromise literary readability.
 
 Runtime information is a snapshot of information available when the view is prepared, not a continuously updated monitoring interface.
 
@@ -1043,7 +1060,9 @@ Use the installed application version as the primary version identifier. Build o
 
 Report configured backend types without implying current backend health or publication status.
 
-Optional runtime information must be omitted gracefully when unavailable. Missing diagnostics must not prevent preparation.
+Optional runtime information and unavailable branding logo assets must be omitted gracefully. Their absence must not prevent preparation.
+
+Failure to prepare a required font or graphical layer causes information-view preparation to fail.
 
 Prepare the information view for the required output specifications using consistent presentation-wide choices and output-dependent rendering.
 
@@ -1059,7 +1078,8 @@ Do not include credentials, tokens, private configuration contents, or privilege
 
 Automated tests must cover:
 
-- preparation with unavailable optional build and environment information;
+- preparation with unavailable optional build and environment information or branding logo assets;
+- preparation failure when a required font or graphical layer cannot be prepared;
 - application-owned quotation independent of the content library;
 - absence of selection, repetition-history, reveal-progress, and publication-checkpoint changes;
 - correct output specifications and backend-independent image preparation;
@@ -1068,7 +1088,7 @@ Automated tests must cover:
 - exclusion of sensitive runtime information;
 - use of the same exact quotation for the no-eligible-content fallback without using the branded information layout.
 
-Inspect representative information-view images at target resolutions to evaluate typography, branding, information density, corner placement, and visual hierarchy.
+Inspect representative information-view images across all established supported aspect ratios at representative target resolutions to evaluate readability, typography, branding, information density, corner placement, and visual hierarchy.
 
 Do not introduce a separate styling framework, plugin interface, interactive control service, or general-purpose diagnostic subsystem.
 

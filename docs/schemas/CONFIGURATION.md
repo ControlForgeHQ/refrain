@@ -202,7 +202,7 @@ All values are case-sensitive strings. A supplied `overrides` value must be a ma
 
 These fields do not accept pool references, fallback lists, direct RGB values, booleans, or nested QR mappings. Background and decoration overrides cannot select alternative resources. Unknown keys, wrong types, unknown font or palette identifiers, and unsupported values are configuration errors, with no warning-and-ignore or fallback substitution.
 
-Overrides affect scheduled image preparation. They do not define independent artistic selection or transformations of finished transient images. Decoration suppression uses global insets and quotation font bounds, including their documented defaults; background suppression does not reset geometry. A decoration color has no rendering effect without a decoration layer. Runtime application, face resolution, grouping, and geometry validation belong to [Presentation and Rendering](../specifications/50-PRESENTATION_AND_RENDERING.md).
+Overrides affect ordinary destination preparation. They do not apply to internal presentation preparation or define transformations of finished transient images. Runtime application, resource resolution, recovery, grouping, and geometry requirements belong to [Presentation and Rendering](../specifications/50-PRESENTATION_AND_RENDERING.md#destination-overrides).
 
 ## Independent image-server settings
 
@@ -335,7 +335,7 @@ The aspect-specific design-canvas dimensions are defined in [Image spaces and ra
 
 For the active design canvas, `left + right` must be less than its width and `top + bottom` less than its height. The resulting literary rectangle must have positive width and height.
 
-A selected decoration's complete `presentation_insets` replaces the global mapping; otherwise the global mapping applies. Asset-side declarations are defined in [Assets](ASSETS.md#presentation-insets). Content entries cannot directly specify insets. Scaling, rounding, composition, and fitting requirements belong to [Literary composition and fitting](../specifications/50-PRESENTATION_AND_RENDERING.md#literary-composition-and-fitting).
+Asset-side inset declarations are defined in [Assets](ASSETS.md#presentation-insets). Content entries cannot directly specify insets. Inset resolution, scaling, rounding, composition, and fitting requirements belong to [Literary composition and fitting](../specifications/50-PRESENTATION_AND_RENDERING.md#literary-composition-and-fitting).
 
 ### Information view
 
