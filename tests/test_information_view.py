@@ -17,6 +17,8 @@ from refrain import (
     ResolvedOutputSpecification,
     RevealSchedule,
 )
+from refrain.config import DestinationPresentation
+from refrain.geometry import resolve_presentation_geometry
 
 
 @pytest.fixture
@@ -54,13 +56,13 @@ def test_prepares_complete_application_owned_image_without_user_content(configur
     fitted_text = []
     direct_text = []
 
-    original_layout = information_view.layout_composition
+    original_prepare = information_view.prepare_internal_presentation
     original_draw_fitted = information_view._draw_fitted_text
     original_draw_text = ImageDraw.ImageDraw.text
 
     def capture_composition(composition, *args, **kwargs):
         compositions.append(composition)
-        return original_layout(composition, *args, **kwargs)
+        return original_prepare(composition, *args, **kwargs)
 
     def capture_fitted_text(draw, text, font_data, bounds, **kwargs):
         result = original_draw_fitted(draw, text, font_data, bounds, **kwargs)
@@ -71,7 +73,7 @@ def test_prepares_complete_application_owned_image_without_user_content(configur
         direct_text.append(text)
         return original_draw_text(draw, position, text, *args, **kwargs)
 
-    monkeypatch.setattr(information_view, "layout_composition", capture_composition)
+    monkeypatch.setattr(information_view, "prepare_internal_presentation", capture_composition)
     monkeypatch.setattr(information_view, "_draw_fitted_text", capture_fitted_text)
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_direct_text)
 
@@ -80,7 +82,7 @@ def test_prepares_complete_application_owned_image_without_user_content(configur
     try:
         assert image.mode == "RGB"
         assert image.size == specification.requested_output_size
-        assert image.getpixel((0, 0)) == (250, 249, 245)
+        assert image.getpixel((0, 0)) == (255, 255, 255)
 
         with Image.new("RGB", image.size, image.getpixel((0, 0))) as blank:
             assert ImageChops.difference(image, blank).getbbox()
@@ -280,3 +282,160 @@ def test_information_view_prepares_the_requested_destination_variant(configurati
         assert image.size == specification.requested_output_size
     finally:
         image.close()
+
+
+@pytest.mark.parametrize(
+    ("aspect", "size"),
+    [
+        ("4:3", (1600, 1200)),
+        ("5:3", (800, 480)),
+        ("16:9", (1920, 1080)),
+        ("16:10", (1920, 1200)),
+        ("4:3", (1600, 1190)),
+    ],
+)
+def test_internal_definition_and_corner_separation(configuration, monkeypatch, aspect, size):
+    specification = ResolvedOutputSpecification(aspect, size)
+    original = information_view.prepare_internal_presentation
+    observed = []
+
+    def inspect(composition, visibility, output, **settings):
+        assert composition.quotation == information_view._QUOTATION
+        assert composition.attribution == information_view._ATTRIBUTION
+        assert visibility.quotation and visibility.attribution and not visibility.source
+        assert output == specification
+        assert settings["background_color"] == (255, 255, 255)
+        assert settings["text_color"] == (0, 0, 0)
+        assert settings["quotation_font"].identifier == "lora"
+        assert settings["presentation_style"] == "centered"
+        geometry = resolve_presentation_geometry(output, settings["insets"])
+        width, height = geometry.design_canvas_size
+        literary = geometry.design_literary_bounds
+        bounds = []
+        for layer in settings["layers"]:
+            assert layer.method == "anchor" and layer.scale == "none" and layer.tint is None
+            assert layer.image.mode == "RGBA"
+            x0, y0, x1, y1 = layer.image.getbbox()
+            x = 0 if layer.anchor.horizontal == "left" else width - layer.image.width
+            y = 0 if layer.anchor.vertical == "top" else height - layer.image.height
+            bounds.append((x + x0, y + y0, x + x1, y + y1))
+        assert [(layer.anchor.horizontal, layer.anchor.vertical) for layer in settings["layers"]] == [
+            ("left", "top"),
+            ("right", "top"),
+            ("left", "bottom"),
+            ("right", "bottom"),
+        ]
+        for index, (left, top, right, bottom) in enumerate(bounds):
+            assert 0 < left < right < width and 0 < top < bottom < height
+            assert bottom <= literary[1] or top >= literary[3]
+            for other in bounds[index + 1 :]:
+                assert right <= other[0] or other[2] <= left or bottom <= other[1] or other[3] <= top
+        observed.append(bounds)
+        return original(composition, visibility, output, **settings)
+
+    monkeypatch.setattr(information_view, "prepare_internal_presentation", inspect)
+    image = information_view.prepare_information_view(configuration, (specification,))[specification][0]
+    try:
+        assert image.size == size
+        assert len(observed) == 1
+    finally:
+        image.close()
+
+
+def test_information_view_ignores_artistic_configuration_and_destination_overrides(configuration, monkeypatch):
+    monkeypatch.setattr(information_view, "_runtime_information", lambda: ("Test platform · Python 3", None))
+    specification = configuration.required_output_specifications[0]
+    output = configuration.display_backends[0].outputs[0]
+    modified = replace(
+        configuration,
+        presentation_insets=PresentationInsets(10, 20, 30, 40),
+        min_font_size=5,
+        max_font_size=10,
+        default_fonts=("unavailable",),
+        default_backgrounds=("unavailable",),
+        display_backends=(
+            replace(
+                configuration.display_backends[0],
+                outputs=(replace(output, presentation=DestinationPresentation(font="other", qr_enabled=True)),),
+            ),
+        ),
+    )
+    first = prepare_default_information_image(configuration)
+    second = information_view.prepare_information_view(modified, (specification,))[specification][0]
+    try:
+        with ImageChops.difference(first, second) as difference:
+            assert difference.getbbox() is None
+    finally:
+        first.close()
+        second.close()
+
+
+@pytest.mark.parametrize("font_name", ["lora", "source-sans-3"])
+def test_required_font_failure_is_reported(configuration, monkeypatch, font_name):
+    original = information_view._read_font
+
+    def missing_font(name):
+        if name == font_name:
+            raise OSError("font unavailable")
+        return original(name)
+
+    monkeypatch.setattr(information_view, "_read_font", missing_font)
+    with pytest.raises(information_view.InformationViewPreparationError, match="font unavailable"):
+        prepare_default_information_image(configuration)
+
+
+def test_required_layer_failure_is_reported(configuration, monkeypatch):
+    original = information_view._information_layers
+
+    def invalid_layer(configuration, font, stack):
+        layers = original(configuration, font, stack)
+        return (replace(layers[0], scale="invalid"), *layers[1:])
+
+    monkeypatch.setattr(information_view, "_information_layers", invalid_layer)
+    with pytest.raises(information_view.InformationViewPreparationError, match="graphical layer 0"):
+        prepare_default_information_image(configuration)
+
+
+def test_failure_closes_previous_variants(configuration, monkeypatch):
+    original = information_view.prepare_internal_presentation
+    prepared = []
+
+    def fail_second(*args, **kwargs):
+        if prepared:
+            raise ValueError("second output failed")
+        image = original(*args, **kwargs)
+        prepared.append(image)
+        return image
+
+    monkeypatch.setattr(information_view, "prepare_internal_presentation", fail_second)
+    with pytest.raises(information_view.InformationViewPreparationError, match="second output failed"):
+        information_view.prepare_information_view(
+            configuration,
+            (ResolvedOutputSpecification("16:9", (800, 450)), ResolvedOutputSpecification("4:3", (800, 600))),
+        )
+    with pytest.raises(ValueError, match="closed"):
+        prepared[0].getpixel((0, 0))
+
+
+def test_information_view_does_not_expose_environment_or_change_state(configuration, tmp_path, monkeypatch):
+    monkeypatch.setenv("REFRAIN_BUILD", "private-configuration-secret")
+    monkeypatch.setenv("REFRAIN_COMMIT", "private-credential")
+    monkeypatch.setenv("OTHER_SECRET", "private-token")
+    seen = []
+    original = information_view._draw_fitted_text
+
+    def capture(draw, text, *args, **kwargs):
+        seen.append(text)
+        return original(draw, text, *args, **kwargs)
+
+    monkeypatch.setattr(information_view, "_draw_fitted_text", capture)
+    state = tmp_path / "state.json"
+    checkpoint = tmp_path / "publication.json"
+    state.write_bytes(b"existing state")
+    checkpoint.write_bytes(b"existing checkpoint")
+    image = prepare_default_information_image(configuration)
+    image.close()
+    assert all("private-" not in text for text in seen)
+    assert state.read_bytes() == b"existing state"
+    assert checkpoint.read_bytes() == b"existing checkpoint"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["publication.json", "state.json"]
