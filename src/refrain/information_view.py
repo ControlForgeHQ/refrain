@@ -29,7 +29,6 @@ from .renderer import CompositionVisibility, LiteraryComposition
 
 _LOGGER = logging.getLogger(__name__)
 _PAPER = (255, 255, 255)
-_INK = "#26332E"
 _MUTED = "#65716B"
 _BUILD_VERSION = re.compile(r"v?\d{1,4}\.\d{1,4}\.\d{1,4}(?:[-+][A-Za-z0-9.-]{1,24})?\Z")
 _COMMIT_HASH = re.compile(r"[0-9a-fA-F]{7,40}\Z")
