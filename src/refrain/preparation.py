@@ -22,6 +22,8 @@ from .config import (
     DecorationResource,
     DestinationPresentation,
     FontResource,
+    LayerAnchor,
+    NineSliceParameters,
     PreparedImageVariantKey,
     load_background_image,
     load_composition_layer_image,
@@ -62,6 +64,18 @@ _LOGGER = logging.getLogger(__name__)
 
 class DailyImagePreparationError(ValueError):
     """Raised when a daily snapshot cannot produce its requested images."""
+
+
+@dataclass(frozen=True)
+class InternalGraphicalLayer:
+    """Caller-owned decoded artwork and its design-space transformation."""
+
+    image: Image.Image
+    method: str
+    nine_slice: NineSliceParameters | None = None
+    scale: str | None = None
+    anchor: LayerAnchor | None = None
+    tint: tuple[int, int, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -930,7 +944,7 @@ def _paste_layer_region(background: Image.Image, region: Image.Image, position: 
 def _compose_layer(
     background: Image.Image,
     source: Image.Image,
-    layer: CompositionLayerResource,
+    layer: CompositionLayerResource | InternalGraphicalLayer,
 ) -> tuple[tuple[int, ...], tuple[int, ...]] | None:
     if layer.method == "contain":
         contained = ImageOps.contain(source, background.size, method=Image.Resampling.LANCZOS)
@@ -952,7 +966,9 @@ def _compose_layer(
     return _compose_nine_slice(background, source, layer)
 
 
-def _compose_anchor(background: Image.Image, source: Image.Image, layer: CompositionLayerResource) -> None:
+def _compose_anchor(
+    background: Image.Image, source: Image.Image, layer: CompositionLayerResource | InternalGraphicalLayer
+) -> None:
     if layer.scale not in {"horizontal", "vertical", "none"} or layer.anchor is None:
         raise ValueError("anchor parameters are missing or invalid")
 
@@ -1043,7 +1059,7 @@ def _resize_source_region(
 def _compose_nine_slice(
     background: Image.Image,
     source: Image.Image,
-    layer: CompositionLayerResource,
+    layer: CompositionLayerResource | InternalGraphicalLayer,
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
     parameters = layer.nine_slice
     if parameters is None:
@@ -1944,6 +1960,126 @@ def prepare_daily_images(
                 image.close()
         raise
     return MappingProxyType(results)
+
+
+def prepare_internal_presentation(
+    composition: LiteraryComposition,
+    visibility: CompositionVisibility,
+    output_specification: ResolvedOutputSpecification,
+    *,
+    quotation_font: ResolvedFont,
+    source_font: ResolvedFont,
+    attribution_font: ResolvedFont,
+    background_color: tuple[int, int, int],
+    text_color: tuple[int, int, int],
+    layers: Sequence[InternalGraphicalLayer],
+    insets: PresentationInsets,
+    min_font_size: int,
+    max_font_size: int,
+    presentation_style: str,
+) -> Image.Image:
+    """Prepare one internal image; input resources remain owned by the caller."""
+    try:
+        geometry = resolve_presentation_geometry(output_specification, insets)
+        if any(type(size) is not int or size <= 0 for size in (min_font_size, max_font_size)):
+            raise DailyImagePreparationError("font-size bounds must be positive integers")
+        if min_font_size > max_font_size:
+            raise DailyImagePreparationError("minimum font size exceeds maximum font size")
+        for color in (background_color, text_color):
+            if (
+                not isinstance(color, tuple)
+                or len(color) != 3
+                or any(type(channel) is not int or not 0 <= channel <= 255 for channel in color)
+            ):
+                raise DailyImagePreparationError("colors must be RGB tuples with channels from 0 through 255")
+        for font in (quotation_font, source_font, attribution_font):
+            try:
+                ImageFont.truetype(io.BytesIO(font.data), size=1)
+            except (AttributeError, TypeError, OSError, ValueError) as error:
+                raise DailyImagePreparationError(f"internal font is unusable: {error}") from error
+        background = Image.new("RGB", geometry.design_canvas_size, background_color)
+        try:
+            for index, layer in enumerate(layers):
+                try:
+                    if not isinstance(layer, InternalGraphicalLayer) or layer.method not in {
+                        "contain",
+                        "cover",
+                        "anchor",
+                        "nine-slice",
+                    }:
+                        raise ValueError("invalid graphical layer or transformation method")
+                    image = layer.image
+                    if not isinstance(image, Image.Image) or image.mode not in {"RGB", "RGBA"}:
+                        raise ValueError("layer image must be an RGB or RGBA image")
+                    image.load()
+                    if layer.method == "nine-slice":
+                        slices = layer.nine_slice
+                        if (
+                            not isinstance(slices, NineSliceParameters)
+                            or any(
+                                type(value) is not int or value < 0
+                                for value in (slices.left, slices.right, slices.top, slices.bottom)
+                            )
+                            or slices.left + slices.right > image.width
+                            or slices.top + slices.bottom > image.height
+                            or slices.horizontal not in {"stretch", "crop"}
+                            or slices.vertical not in {"stretch", "crop"}
+                        ):
+                            raise ValueError("invalid nine-slice parameters")
+                    tinted = None
+                    try:
+                        if layer.tint is not None:
+                            if (
+                                not isinstance(layer.tint, tuple)
+                                or len(layer.tint) != 3
+                                or any(type(channel) is not int or not 0 <= channel <= 255 for channel in layer.tint)
+                            ):
+                                raise ValueError("layer tint must be an RGB tuple")
+                            tinted = Image.new(image.mode, image.size, layer.tint)
+                            if image.mode == "RGBA":
+                                with image.getchannel("A") as alpha:
+                                    tinted.putalpha(alpha)
+                        _compose_layer(background, image if tinted is None else tinted, layer)
+                    finally:
+                        if tinted is not None:
+                            tinted.close()
+                except Exception as error:
+                    raise DailyImagePreparationError(
+                        f"internal graphical layer {index} is unusable: {error}"
+                    ) from error
+            background = _scale_design_composition_to_presentation(background, geometry.presentation_canvas_size)
+            design_width = geometry.design_canvas_size[0]
+            presentation_width = geometry.presentation_canvas_size[0]
+            layout = layout_composition(
+                composition,
+                quotation_font,
+                geometry.presentation_literary_bounds,
+                geometry.presentation_canvas_size,
+                max(1, round_half_up(min_font_size * presentation_width, design_width)),
+                max(1, round_half_up(max_font_size * presentation_width, design_width)),
+                presentation_style,
+                byline_gap_factor=_BYLINE_GAP_FACTOR,
+                source_font=source_font,
+                attribution_font=attribution_font,
+            )
+            image = render_reveal_stages(
+                background,
+                quotation_font,
+                layout,
+                (visibility,),
+                source_font=source_font,
+                attribution_font=attribution_font,
+                text_color=text_color,
+            )[0]
+            try:
+                return _resize_presentation_to_output(image, geometry.requested_output_size)
+            except BaseException:
+                image.close()
+                raise
+        finally:
+            background.close()
+    except (PresentationGeometryError, QuotationRenderError) as error:
+        raise DailyImagePreparationError(f"cannot prepare internal presentation: {error}") from error
 
 
 def _prepare_uncommitted_literary_images(
