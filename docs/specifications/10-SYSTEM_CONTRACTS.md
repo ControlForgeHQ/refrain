@@ -175,7 +175,7 @@ Platform paths, deployment requirements, service supervision, and permissions be
 
 **Output Image:** The completed presentation image, optionally resized exactly once as a whole from the presentation canvas to the requested output dimensions.
 
-**Prepared Image:** A complete, persisted output image representing one reveal stage for a committed selection, output specification, and compatible effective presentation requirements.
+**Prepared Image:** A complete output image produced by presentation preparation.
 
 **Prepared Stage Set:** The independently committed complete collection of compatible reveal-stage images for one preparation group and output specification.
 
@@ -301,9 +301,9 @@ The principal ownership boundaries are:
 | Authored content and resource files | User or installed package |
 | Validated content and resource registries | Content and resource-loading components |
 | Committed selection, revision, repetition history, schedule, and reveal progress | Operational state (`state.json`) |
-| Destination-independent resolved artistic choices | Completed publication checkpoint (`publication.json`) |
+| Canonical presentation | Completed publication checkpoint (`publication.json`) |
 | Global selection-event history | Best-effort global-history recorder |
-| Complete prepared image sets and integrity associations | Derived prepared-image cache |
+| Complete scheduled prepared stage sets and integrity associations | Derived prepared-image cache |
 | Effective destination presentation and completed metadata construction | Preparation and application publication-finalization components |
 | Desired scheduled presentation and per-destination acknowledgements | Resident publication coordinator |
 | Backend resources and active publication operations | Resident backend instances and their coordinator |

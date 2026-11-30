@@ -191,14 +191,14 @@ An optional `overrides` mapping supports only these six fields:
 
 | Field | Valid value | Meaning |
 |---|---|---|
-| `background` | String `"none"` | Suppress the canonical background. |
-| `decoration` | String `"none"` | Suppress the canonical decoration. |
-| `font` | One registered font-bundle identifier | Replace the canonical font bundle. |
-| `text_color` | One identifier in the effective palette | Replace the canonical text color. |
-| `decoration_color` | One identifier in the effective palette | Replace the canonical decoration color. |
+| `background` | String `"none"` | Suppress the resolved background. |
+| `decoration` | String `"none"` | Suppress the resolved decoration. |
+| `font` | One registered font-bundle identifier | Replace the resolved font bundle. |
+| `text_color` | One identifier in the effective palette | Replace the resolved text color. |
+| `decoration_color` | One identifier in the effective palette | Replace the resolved decoration color. |
 | `qr` | String `"none"` | Suppress literary QR for this destination. |
 
-All values are case-sensitive strings. A supplied `overrides` value must be a mapping. An empty mapping is valid. Omitted properties retain their canonical values.
+All values are case-sensitive strings. A supplied `overrides` value must be a mapping. An empty mapping is valid. Omitted properties retain their resolved destination-independent values.
 
 These fields do not accept pool references, fallback lists, direct RGB values, booleans, or nested QR mappings. Background and decoration overrides cannot select alternative resources. Unknown keys, wrong types, unknown font or palette identifiers, and unsupported values are configuration errors, with no warning-and-ignore or fallback substitution.
 

@@ -26,13 +26,15 @@ Display-specific conversion is permitted only at the defined destination visual-
 
 ## Canonical resolution and resource precedence
 
-For each committed daily selection, resolve destination-independent artistic choices from the captured content preferences, effective configuration, and available resources. Persist those choices in the complete content-and-presentation checkpoint in `publication.json` before destination-specific preparation.
+Resolve destination-independent artistic choices during ordinary presentation preparation using the applicable content preferences, effective configuration, and available resources.
+
+For committed daily selections, use the captured content preferences and persist the resolved choices in the complete content-and-presentation checkpoint in `publication.json` before destination-specific preparation.
 
 State ownership for resolved artistic choices is defined in [Authoritative and derived state](30-SELECTION_AND_PERSISTENCE.md#authoritative-and-derived-state).
 
 A valid matching presentation checkpoint must be reused without reselecting artistic choices. Changes to resource pools, configuration, or destination overrides do not independently authorize canonical reselection. Recovery after checkpoint loss follows [Recovery and state compatibility](30-SELECTION_AND_PERSISTENCE.md#recovery-and-state-compatibility).
 
-Resolve canonical decoration first:
+Resolve the decoration first:
 
 1. Use the content entry's explicit decoration preference when valid and available, or select from its referenced pool.
 2. An explicit `"none"` suppresses decoration.
@@ -40,7 +42,7 @@ Resolve canonical decoration first:
 
 The selected decoration may provide preferred font and background values, role-face preferences, color preferences, and complete literary-inset overrides.
 
-Resolve the canonical font bundle using this precedence:
+Resolve the font bundle using this precedence:
 
 1. The content entry's font preference.
 2. The selected decoration's font preference.
@@ -49,7 +51,7 @@ Resolve the canonical font bundle using this precedence:
 
 Resolve one bundle, then resolve its quotation, source, and attribution faces independently according to [Font bundles, role faces and recovery](#font-bundles-role-faces-and-recovery).
 
-Resolve canonical background using this precedence:
+Resolve the background using this precedence:
 
 1. The content entry's background preference.
 2. The selected decoration's preferred background.
@@ -64,7 +66,7 @@ For a pool with multiple distinct usable candidates, select uniformly at random 
 
 Invalid or unavailable optional resource preferences must be diagnosed without invalidating otherwise valid selected literary content.
 
-After decoration and background selection, resolve canonical text color using the first level with usable candidates:
+After decoration and background selection, resolve the text color using the first level with usable candidates:
 
 1. Content entry `text_color`.
 2. Selected background `text_color`.
@@ -72,7 +74,7 @@ After decoration and background selection, resolve canonical text color using th
 4. Effective `text.colors.pools` default pool.
 5. Built-in `black`.
 
-When the selected decoration contains at least one effectively tintable layer, resolve its canonical decoration color using:
+When the selected decoration contains at least one effectively tintable layer, resolve its decoration color using:
 
 1. Content entry `decoration_color`.
 2. Selected background `decoration_color`.
@@ -102,18 +104,18 @@ For committed daily selections, use the artistic choices from the persisted cano
 
 Apply only the six supported `destinations[].overrides` properties defined in [Application Configuration](../schemas/CONFIGURATION.md#destination-overrides):
 
-- `background: "none"` suppresses the canonical background.
-- `decoration: "none"` suppresses the canonical decoration.
+- `background: "none"` suppresses the resolved background.
+- `decoration: "none"` suppresses the resolved decoration.
 - `font` selects exactly one registered font-bundle identifier.
 - `text_color` selects exactly one effective palette identifier.
 - `decoration_color` selects exactly one effective palette identifier.
 - `qr: "none"` suppresses literary QR.
 
-Omitted properties retain their canonical values, except for dependent effective requirements that must be recalculated after decoration suppression or resource recovery.
+Omitted properties retain their resolved destination-independent values, except for dependent effective requirements that must be recalculated after decoration suppression or resource recovery.
 
 Overrides do not accept pools, fallback lists, arbitrary resource alternatives, direct RGB values, booleans, nested QR mappings, or unsupported properties. Configuration validation is strict.
 
-Destination font overrides replace the canonical bundle with the registered identifier supplied. They do not trigger random font selection or change the persisted canonical font. Resolve role faces for the effective bundle using the existing role-preference rules.
+Destination font overrides replace the resolved font bundle with the registered identifier supplied. They do not trigger random font selection or change any persisted canonical font choice. Resolve role faces for the effective bundle using the existing role-preference rules.
 
 Suppressing decoration restores global presentation insets. It does not change global quotation font-size bounds.
 
@@ -137,11 +139,11 @@ Tests must cover every supported override, strict rejection of unsupported forms
 
 The artistic font selection, role-face resolution, and resource recovery requirements in this section apply to ordinary presentation preparation. Internal presentation preparation uses explicitly supplied font resources as defined in [Internal presentation preparation](#internal-presentation-preparation).
 
-A content entry may specify a preferred font bundle, inherited by every quotation in that entry. A decoration may specify a preferred font bundle. These preferences participate in canonical selection before destination overrides.
+A content entry may specify a preferred font bundle, inherited by every quotation in that entry. A decoration may specify a preferred font bundle. These preferences participate in artistic resolution before destination overrides.
 
 Font selection has no repetition history. The same font may be selected for consecutive daily presentations.
 
-Resolve the canonical bundle according to [Canonical resolution and resource precedence](#canonical-resolution-and-resource-precedence).
+Resolve the font bundle according to [Canonical resolution and resource precedence](#canonical-resolution-and-resource-precedence).
 
 For each preference level, try distinct expanded pool candidates in randomized order without replacement. Exhaust that level before proceeding to the next. Explicit registered identifiers are attempted directly.
 
@@ -163,11 +165,11 @@ An explicit `regular` is a defined preference and overrides lower-priority value
 
 If the selected role face cannot be loaded, warn and use the same bundle's usable `regular` face. Do not consult lower-priority role preferences after a winning preference has been selected.
 
-If the selected effective bundle or its required regular face is unusable during ordinary scheduled preparation, attempt recovery using usable bundles from the configured default font pool. If none is usable, use the unconditional packaged `source-sans-3/regular` font.
+If the selected effective bundle or its required regular face is unusable during ordinary preparation, attempt recovery using usable bundles from the configured default font pool. If none is usable, use the unconditional packaged `source-sans-3/regular` font.
 
-A runtime font fallback must preserve the persisted canonical font identifier and face choices. Record the actual effective bundle and faces used for the prepared image and completed publication metadata.
+Record the actual effective bundle and faces used for the prepared image.
 
-Do not replace the canonical choice merely because the original resource has become unavailable.
+For committed daily selections, runtime font fallback must preserve the persisted canonical font identifier and face choices. Do not replace the canonical choice merely because the original resource has become unavailable. Completed scheduled publication metadata records the actual effective bundle and faces.
 
 Fail ordinary font preparation only when no usable font remains after the established recovery sequence.
 
@@ -542,19 +544,19 @@ Do not reject a resource solely because it would be unusable for an aspect ratio
 
 Decoration authoring quality requirements for all established aspects are separate from runtime validity.
 
-For an ordinary scheduled presentation, a failure to prepare any eligible layer of the selected decoration invalidates the entire effective decoration composition.
+During ordinary preparation, a failure to prepare any eligible layer of the selected decoration invalidates the entire effective decoration composition.
 
 Discard all successfully prepared layers belonging to that failed decoration. Do not publish a partial decoration as though it were complete.
 
-During ordinary scheduled preparation, use the normal no-decoration fallback, including global presentation insets, without changing the global quotation font-size bounds.
+Use the normal no-decoration fallback, including global presentation insets, without changing the global quotation font-size bounds.
 
-Recompute affected effective presentation requirements, including QR readiness and availability, after decoration fallback. Record the actual resulting effective presentation in completed metadata.
+Recompute affected effective presentation requirements, including QR readiness and availability, after decoration fallback.
 
-Preserve the canonical decoration identifier in the shared publication checkpoint.
+For committed daily selections, preserve the canonical decoration identifier in the shared publication checkpoint. Record the actual resulting effective presentation in completed scheduled publication metadata.
 
 Strict viewer or publication reconstruction requests must report unusable explicitly required resources instead of silently applying ordinary recovery.
 
-A failed selected background or background layer uses the paper-white fallback during ordinary preparation. The effective metadata must describe the background actually rendered.
+A failed selected background or background layer uses the paper-white fallback during ordinary preparation. Completed scheduled publication metadata must describe the background actually rendered.
 
 The underlying committed quotation, selection revision, repetition history, and reveal progress remain unchanged by resource failure.
 
@@ -610,9 +612,9 @@ During ordinary presentation preparation, resolve one literary text color using 
 
 The resulting text color applies consistently to quotation, source, attribution, and associated punctuation across all reveal stages in a preparation group.
 
-If a selected text color becomes unusable during ordinary preparation, use the built-in `black` fallback for readability, with an actionable warning. Preserve the persisted canonical choice.
+If a selected text color becomes unusable during ordinary preparation, use the built-in `black` fallback for readability, with an actionable warning. Preserve the persisted canonical choice when one exists.
 
-If the persisted canonical decoration color becomes unavailable during ordinary preparation, use built-in `black` for effectively tintable layers of an otherwise usable decoration and emit an actionable warning. Do not reselect a decoration color, discard the decoration solely because its tint is unavailable, or modify the shared canonical presentation checkpoint. Record `black` as the effective decoration color in completed publication metadata.
+If the persisted canonical decoration color becomes unavailable during ordinary preparation, use built-in `black` for effectively tintable layers of an otherwise usable decoration and emit an actionable warning. Do not reselect a decoration color, discard the decoration solely because its tint is unavailable, or modify the shared canonical presentation checkpoint. Record `black` as the effective decoration color in completed scheduled publication metadata.
 
 This fallback does not apply when no effective decoration layer is tintable or the decoration itself has been discarded; the existing tint-suppression rules apply. Explicit publication reconstruction remains strict and must not substitute a different color for an unavailable published color.
 
@@ -978,7 +980,7 @@ Hardware-independent conversion tests do not establish physical panel correctnes
 
 Refrain supports internal presentations with application-supplied literary content, artistic settings, and presentation resources.
 
-Internal presentation preparation uses explicitly supplied artistic settings and resources instead of ordinary canonical resource selection, configuration-derived artistic preferences, and destination artistic overrides.
+Internal presentation preparation uses explicitly supplied artistic settings and resources instead of ordinary artistic resource selection, configuration-derived artistic preferences, and destination artistic overrides.
 
 Internally supplied resources may include runtime-generated graphical layers. These resources use the existing composition and transformation semantics without participating in ordinary resource discovery or pool membership.
 

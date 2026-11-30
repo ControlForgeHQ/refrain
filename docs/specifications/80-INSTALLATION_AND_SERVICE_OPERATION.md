@@ -442,7 +442,7 @@ The publication checkpoint owns durable resolved destination-independent artisti
 
 Global history is best-effort and is not authoritative for operational recovery.
 
-Prepared images are disposable cache entries that may be regenerated from the committed selection and valid publication checkpoint.
+Scheduled prepared images are disposable cache entries that may be regenerated from the committed selection and valid publication checkpoint.
 
 Completed filesystem-publication datasets remain independently consumable through their verified manifests.
 

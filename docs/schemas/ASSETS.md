@@ -304,11 +304,11 @@ Source PNGs, including standalone backgrounds and layer-referenced images, must 
 
 Discovery validates image metadata and integrity; successful registration does not guarantee that decoding or every canvas-dependent transformation will succeed later. Invalid nine-slice source boundaries exclude the resource. Canvas-dependent transformation failures are detected during preparation for the actual configured or viewer-selected aspect, not for unused aspects.
 
-If any eligible layer of a packaged background fails during preparation, the complete background composition is discarded and paper-white is used.
+If any eligible layer of a packaged background fails during ordinary preparation, the complete background composition is discarded and paper-white is used.
 
 If any eligible layer of a decoration fails during ordinary preparation, the entire decoration composition is discarded. The output uses the normal no-decoration fallback, including global presentation insets. Successfully prepared layers from the failed decoration must not be retained. Strict viewer requests report the failure rather than silently applying this fallback.
 
-Both recovery paths emit actionable diagnostics. They preserve the committed quotation, canonical presentation identity, and reveal progression. Prepared-output metadata records the actual effective presentation rather than an incomplete or failed composition.
+Both recovery paths emit actionable diagnostics. They preserve any committed quotation, canonical presentation identity, and reveal progression. Completed scheduled publication metadata records the actual effective presentation rather than an incomplete or failed composition.
 
 Recoverable optional metadata uses only its stated fallback: ignored preferences, ignored malformed face-preference mappings, default `true` for malformed tintability/readiness, and QR suppression for invalid placement. Invalid optional metadata must not silently gain invented values.
 

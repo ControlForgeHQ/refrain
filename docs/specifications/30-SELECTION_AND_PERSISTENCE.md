@@ -33,7 +33,7 @@ Destination-specific preparation derives effective presentation values from the 
 
 Global history (`global-history.jsonl`) records committed selection events chronologically on a best-effort basis. It is not authoritative for operational behavior, and its completeness or availability must not affect selection recovery or revision assignment.
 
-Prepared images are disposable cache entries derived from the committed selection, its reveal stages, output specifications, and compatible effective presentation requirements. Complete valid cached images remain reusable without reevaluating configuration or asset changes. Unusable sets are regenerated from the committed selection, available persisted artistic choices, and current applicable preparation inputs. Pixel-identical regeneration is not required.
+Scheduled prepared images are disposable cache entries derived from the committed selection, its reveal stages, output specifications, and compatible effective presentation requirements. Complete valid cached images remain reusable without reevaluating configuration or asset changes. Unusable sets are regenerated from the committed selection, available persisted artistic choices, and current applicable preparation inputs. Pixel-identical regeneration is not required.
 
 Within a committed selection, the currently required reveal stage is the later of the stage required by the frozen resolved reveal-stage sequence and current time, or the highest stage already reached. Reveal progression must not move backward and must survive restarts while the committed selection's display date matches the current logical display date.
 
