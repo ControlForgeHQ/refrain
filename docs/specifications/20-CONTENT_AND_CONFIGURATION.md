@@ -374,7 +374,7 @@ Canvas-specific transformation validity remains a preparation responsibility whe
 
 Successful registration does not guarantee every later output-specific composition will succeed.
 
-Ordinary decoration preparation discards an entire selected decoration when any eligible layer fails, then uses the documented no-decoration fallback without modifying the canonical selection.
+Ordinary decoration preparation discards an entire selected decoration when any eligible layer fails, then uses the documented no-decoration fallback without modifying any persisted canonical presentation.
 
 Strict explicitly requested viewer resources instead report their preparation failures.
 
@@ -430,7 +430,7 @@ Color pools may fall back to the built-in `black` choice under the defined artis
 
 ### Selection and runtime recovery
 
-Canonical artistic selection uses the registered resources and resolved pools according to [Canonical resolution and resource precedence](50-PRESENTATION_AND_RENDERING.md#canonical-resolution-and-resource-precedence).
+Ordinary artistic selection uses the registered resources and resolved pools according to [Canonical resolution and resource precedence](50-PRESENTATION_AND_RENDERING.md#canonical-resolution-and-resource-precedence).
 
 A resource may be explicitly preferred by content or decoration even when absent from an automatic-selection pool.
 
@@ -444,11 +444,11 @@ A required `fonts.pools.default` declaration must satisfy the configuration sche
 
 The effective default font pool retains its actual usable membership. Do not silently insert bundled fonts into that pool.
 
-Canonical font resolution prefers the entry font, then the selected decoration font, then the effective default font pool.
+Ordinary font resolution prefers the entry font, then the selected decoration font, then the effective default font pool.
 
 The unconditional packaged `source-sans-3/regular` resource is an emergency readability fallback during font resolution or preparation. It is not implicit membership in the default or `builtin` pool and must not overwrite a valid persisted canonical choice during runtime recovery.
 
-Destination font overrides remain strict single registered-bundle identifiers applied after canonical selection. They do not define additional pools or independent random selection.
+Destination font overrides remain strict single registered-bundle identifiers applied after destination-independent artistic selection. They do not define additional pools or independent random selection.
 
 For literary text and decoration colors, distinguish invalid preference structure from invalid individual candidates.
 
