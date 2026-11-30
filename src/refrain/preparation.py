@@ -13,7 +13,7 @@ from types import MappingProxyType
 
 from PIL import Image, ImageFont, ImageOps
 
-from .assets import valid_identifier
+from .assets import _MAX_SOURCE_IMAGE_PIXELS, valid_identifier
 from .config import (
     ApplicationConfiguration,
     BackgroundResource,
@@ -35,6 +35,7 @@ from .geometry import (
     PresentationGeometryError,
     PresentationInsets,
     ResolvedOutputSpecification,
+    _validate_raster_allocation,
     resolve_presentation_geometry,
     round_half_up,
 )
@@ -981,6 +982,7 @@ def _compose_anchor(
     else:
         size = source.size
 
+    _validate_raster_allocation(size)
     scaled = source if size == source.size else source.resize(size, Image.Resampling.LANCZOS)
     horizontal_position = {
         "left": 0,
@@ -1015,6 +1017,7 @@ def _compose_cover(background: Image.Image, source: Image.Image) -> None:
         max(background.width, _rounded_fraction(source.width * scale)),
         max(background.height, _rounded_fraction(source.height * scale)),
     )
+    _validate_raster_allocation(scaled_size)
     scaled = source if scaled_size == source.size else source.resize(scaled_size, Image.Resampling.LANCZOS)
     try:
         left = (scaled.width - background.width) // 2
@@ -2011,6 +2014,13 @@ def prepare_internal_presentation(
                     image = layer.image
                     if not isinstance(image, Image.Image) or image.mode not in {"RGB", "RGBA"}:
                         raise ValueError("layer image must be an RGB or RGBA image")
+                    if (
+                        image.width <= 0
+                        or image.height <= 0
+                        or image.width * image.height > _MAX_SOURCE_IMAGE_PIXELS
+                        or getattr(image, "n_frames", 1) != 1
+                    ):
+                        raise ValueError("layer image dimensions or frame count are unsupported")
                     image.load()
                     if layer.method == "nine-slice":
                         slices = layer.nine_slice

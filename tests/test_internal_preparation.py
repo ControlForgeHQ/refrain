@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import pytest
 from PIL import Image, ImageChops, ImageFont
 
@@ -131,3 +133,32 @@ def test_internal_unusable_resources_fail_without_recovery(inputs, monkeypatch, 
             prepare_internal_presentation(**inputs)
     finally:
         artwork.close()
+
+
+@pytest.mark.parametrize(("size", "frames"), [((36_864_001, 1), 1), ((10, 10), 2)])
+def test_internal_checks_source_safety_before_decoding(inputs, size, frames):
+    artwork = MagicMock(spec=Image.Image)
+    artwork.mode = "RGB"
+    artwork.width, artwork.height = size
+    artwork.n_frames = frames
+    inputs["layers"] = (InternalGraphicalLayer(artwork, "cover"),)
+    with pytest.raises(DailyImagePreparationError, match="dimensions or frame count"):
+        prepare_internal_presentation(**inputs)
+    artwork.load.assert_not_called()
+    artwork.close.assert_not_called()
+
+
+@pytest.mark.parametrize("method", ["cover", "anchor"])
+def test_internal_rejects_oversized_transformation_before_resize(inputs, monkeypatch, method):
+    with Image.new("RGB", (1, 100), "red") as artwork:
+
+        def unexpected_resize(*args, **kwargs):
+            raise AssertionError("oversized raster was allocated")
+
+        monkeypatch.setattr(artwork, "resize", unexpected_resize)
+        inputs["layers"] = (
+            InternalGraphicalLayer(artwork, method, scale="horizontal", anchor=LayerAnchor("left", "top")),
+        )
+        with pytest.raises(DailyImagePreparationError, match="image allocation"):
+            prepare_internal_presentation(**inputs)
+        assert artwork.getpixel((0, 0)) == (255, 0, 0)
