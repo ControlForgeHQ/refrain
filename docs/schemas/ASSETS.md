@@ -167,9 +167,9 @@ Insets are measured inward from the selected aspect-specific design canvas, inde
 
 The aspect-specific design-canvas dimensions are defined in [Image spaces and raster geometry](../specifications/50-PRESENTATION_AND_RENDERING.md#image-spaces-and-raster-geometry).
 
-Opposing insets must leave positive width and height for every aspect ratio used by the configured destinations: `left + right < canvas width` and `top + bottom < canvas height`.
+Opposing insets must leave positive width and height for every applicable design-canvas aspect: `left + right < canvas width` and `top + bottom < canvas height`.
 
-Validation uses the design canvases corresponding to configured destination aspects, not every aspect ratio Refrain supports. A decoration whose insets are incompatible with any configured destination aspect is excluded from the usable resource registry with an actionable warning. Adding or changing destinations requires validating decorations against the resulting configured aspect set.
+The applicable aspect set and resource-exclusion behavior are defined under [Configuration acceptance and defaults](../specifications/20-CONTENT_AND_CONFIGURATION.md#configuration-acceptance-and-defaults) and [Background and decoration registration](../specifications/20-CONTENT_AND_CONFIGURATION.md#background-and-decoration-registration).
 
 Missing edges, negative values, booleans, fractional values, strings, and null are invalid. Invalid inset metadata excludes the decoration without affecting unrelated valid resources.
 

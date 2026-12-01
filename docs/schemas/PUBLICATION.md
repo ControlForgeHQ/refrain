@@ -423,7 +423,7 @@ This external destination record has source visibility enabled and includes only
 
 ### Filesystem manifest
 
-This manifest describes the supplied complete transient example dataset. Its hashes cover the exact compact UTF-8 metadata and the 3840 × 2400 RGB white PNG supplied with this example.
+The following illustrative manifest corresponds to the completed transient publication example above. The referenced image and metadata files are not supplied. Actual manifests must contain the SHA-256 hashes of their corresponding stored files.
 
 ```json
 {

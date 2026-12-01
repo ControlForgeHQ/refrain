@@ -333,7 +333,9 @@ Insets are measured inward from the aspect-specific design canvas, not the reque
 
 The aspect-specific design-canvas dimensions are defined in [Image spaces and raster geometry](../specifications/50-PRESENTATION_AND_RENDERING.md#image-spaces-and-raster-geometry).
 
-For the active design canvas, `left + right` must be less than its width and `top + bottom` less than its height. The resulting literary rectangle must have positive width and height.
+For each applicable design canvas, `left + right` must be less than its width and `top + bottom` less than its height. The resulting literary rectangle must have positive width and height.
+
+The applicable aspect set is defined under [Configuration acceptance and defaults](../specifications/20-CONTENT_AND_CONFIGURATION.md#configuration-acceptance-and-defaults).
 
 Asset-side inset declarations are defined in [Assets](ASSETS.md#presentation-insets). Content entries cannot directly specify insets. Inset resolution, scaling, rounding, composition, and fitting requirements belong to [Literary composition and fitting](../specifications/50-PRESENTATION_AND_RENDERING.md#literary-composition-and-fitting).
 
