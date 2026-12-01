@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import errno
 import subprocess
 import sys
@@ -53,10 +54,13 @@ def junction_or_skip():
                 check=False,
             )
             if result.returncode:
-                pytest.skip(
-                    "Windows junction creation is unavailable or denied: "
-                    f"{result.stdout.strip()} {result.stderr.strip()}"
+                detail = f"{result.stdout.strip()} {result.stderr.strip()}".strip()
+                unavailable_messages = (
+                    ctypes.FormatError(code).strip().rstrip(".").casefold() for code in (1, 5, 50, 1314)
                 )
+                if any(message and message in detail.casefold() for message in unavailable_messages):
+                    pytest.skip(f"Windows junction creation is unavailable or denied: {detail}")
+                raise OSError(f"could not probe Windows junction creation: {detail}")
             if not probe_link.is_junction():
                 raise AssertionError(f"junction command did not create a junction at {probe_link}")
             probe_link.rmdir()

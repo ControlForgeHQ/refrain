@@ -440,10 +440,25 @@ def test_junction_helper_skips_when_capability_probe_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junction_or_skip
 ) -> None:
     monkeypatch.setattr(conftest.sys, "platform", "win32")
+    monkeypatch.setattr(conftest.ctypes, "FormatError", lambda code: "denied", raising=False)
     monkeypatch.setattr(
         conftest.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="denied")
     )
     with pytest.raises(pytest.skip.Exception, match="unavailable or denied"):
+        junction_or_skip(tmp_path / "link", tmp_path / "target")
+
+
+def test_junction_helper_does_not_skip_unexpected_probe_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junction_or_skip
+) -> None:
+    monkeypatch.setattr(conftest.sys, "platform", "win32")
+    monkeypatch.setattr(conftest.ctypes, "FormatError", lambda code: "denied", raising=False)
+    monkeypatch.setattr(
+        conftest.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="unexpected setup failure"),
+    )
+    with pytest.raises(OSError, match="unexpected setup failure"):
         junction_or_skip(tmp_path / "link", tmp_path / "target")
 
 
