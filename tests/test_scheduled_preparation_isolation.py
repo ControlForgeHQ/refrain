@@ -30,7 +30,10 @@ from refrain.publication_storage import PublicationStorageError, PublicationStor
 from refrain.runtime_control import RuntimeControlClient
 
 
-def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy_group(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("removal_fails", [False, True])
+def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy_group(
+    tmp_path, monkeypatch, caplog, removal_fails
+):
     workspace = Workspace(tmp_path)
     ordinary(workspace)
     config = yaml.safe_load(workspace.config.read_text(encoding="utf-8"))
@@ -48,8 +51,8 @@ def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy
     publications = PublicationStore.from_configuration(configuration)
     shutdown, wake, failing = Event(), Event(), Event()
     failing.set()
-    errors, failed_paths = [], []
-    original_open = Path.open
+    errors, failed_paths, failed_removals = [], [], []
+    original_open, original_rmtree = Path.open, shutil.rmtree
 
     def fail_final_stage(path, *args, **kwargs):
         if (
@@ -59,10 +62,20 @@ def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy
             and path.parent.parent.name.startswith("images-")
         ):
             failed_paths.append(path)
-            raise OSError(errno.ENAMETOOLONG, "controlled final-path access failure", str(path))
+            error = FileNotFoundError(errno.ENOENT, "controlled final-path access failure", str(path))
+            error.winerror = 3
+            raise error
         return original_open(path, *args, **kwargs)
 
+    def fail_removal(path, *args, **kwargs):
+        path = Path(path)
+        if failing.is_set() and removal_fails and path.name == "variant-16-9-800x450":
+            failed_removals.append(path)
+            raise PermissionError(errno.EACCES, "controlled payload deletion failure", str(path))
+        return original_rmtree(path, *args, **kwargs)
+
     monkeypatch.setattr(Path, "open", fail_final_stage)
+    monkeypatch.setattr(shutil, "rmtree", fail_removal)
 
     def wait_for_schedule(_deadline, _event, **_kwargs):
         wake.wait(0.1)
@@ -111,16 +124,26 @@ def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy
         checkpoint = workspace.state.with_name("publication.json").read_bytes()
         history = workspace.history.read_bytes()
 
-        wait_for(
-            lambda: len(failed_paths) >= 3
-            and all(str(path) in caplog.text for path in failed_paths[:3])
-            and not obsolete.exists()
-            and not failed_paths[2].parent.parent.exists()
-        )
-        assert all(str(path) in caplog.text for path in failed_paths[:3])
+        if removal_fails:
+            wait_for(lambda: len(failed_removals) >= 4 and not obsolete.exists())
+            assert len(failed_paths) == 1
+            unfinished = failed_paths[0].parent.parent
+            assert list(unfinished.parent.glob("images-*")) == [unfinished]
+            assert (unfinished / "manifest.json").is_file()
+            assert str(unfinished) in caplog.text
+            assert "cannot remove unfinished prepared-image payload" in caplog.text
+            assert "controlled payload deletion failure" in caplog.text
+        else:
+            wait_for(
+                lambda: len(failed_paths) >= 3
+                and all(str(path) in caplog.text for path in failed_paths[:3])
+                and not obsolete.exists()
+                and not failed_paths[2].parent.parent.exists()
+            )
+            assert all(str(path) in caplog.text for path in failed_paths[:3])
         assert "cannot access prepared stage" in caplog.text
         affected_group = failed_paths[-1].parent.parent.parent
-        assert list(affected_group.glob("images-*")) == []
+        assert len(list(affected_group.glob("images-*"))) == int(removal_fails)
         assert {path.name: path.read_bytes() for path in (healthy_payload / "variant-16-9-640x360").iterdir()} == (
             healthy_bytes
         )
@@ -133,6 +156,7 @@ def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy
         wake.set()
         recovered = wait_for(lambda: publications.read_current("affected"))
         assert recovered.metadata["publication"]["destination_id"] == "affected"
+        assert len(list(affected_group.glob("images-*"))) == 1
         assert publications.read_current("healthy").manifest.publication_id == first.manifest.publication_id
         assert workspace.state.read_bytes() == state
         assert workspace.state.with_name("publication.json").read_bytes() == checkpoint
