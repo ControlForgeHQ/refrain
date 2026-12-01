@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from dataclasses import replace
 from datetime import datetime, timezone
 from io import BytesIO
@@ -31,21 +32,29 @@ from refrain.publication_storage import (
 _OUTPUT = ResolvedOutputSpecification("16:9", (16, 9))
 
 
-def _paths(root: Path) -> ApplicationPaths:
+def _paths(root: Path, *, windows_layout: bool = False) -> ApplicationPaths:
     config = root / "config" / "refrain"
-    state = root / "state" / "refrain"
+    operational = root / "state" / "refrain"
+    state = operational
     cache = root / "cache" / "refrain"
+    publish = operational / "publish"
+    if windows_layout:
+        config = root / "roaming" / "Refrain"
+        operational = root / "local" / "Refrain"
+        state = operational / "State"
+        cache = operational / "Cache"
+        publish = operational / "Publish"
     return ApplicationPaths(
         config_directory=config,
         config_file=config / "config.yaml",
         content_directory=config / "content",
-        operational_directory=state,
+        operational_directory=operational,
         state_directory=state,
         state_file=state / "state.json",
         history_file=state / "global-history.jsonl",
         cache_directory=cache,
         artifacts_directory=cache / "artifacts",
-        publish_directory=state / "publish",
+        publish_directory=publish,
     )
 
 
@@ -796,31 +805,73 @@ def test_publication_root_rejects_protected_overlap_before_creation(tmp_path: Pa
 
 
 @pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
-def test_alternate_configuration_allows_dedicated_publication_subtree(tmp_path: Path, absolute: bool) -> None:
-    paths = _paths(tmp_path / "installation")
-    config_directory = tmp_path / "alternate"
-    config_directory.mkdir()
-    root = config_directory / "publications" / "current"
+@pytest.mark.parametrize("windows_layout", [False, True], ids=["linux-layout", "windows-layout"])
+@pytest.mark.parametrize("location", ["standard-config", "selected-config", "operational", "state"])
+def test_safe_custom_publication_subtrees_preserve_protected_storage(
+    tmp_path: Path, absolute: bool, windows_layout: bool, location: str
+) -> None:
+    paths = _paths(tmp_path / "installation", windows_layout=windows_layout)
+    config_directory = paths.config_directory if location == "standard-config" else tmp_path / "alternate"
+    config_directory.mkdir(parents=True)
+    parent = {
+        "standard-config": paths.config_directory,
+        "selected-config": config_directory,
+        "operational": paths.operational_directory,
+        "state": paths.state_directory,
+    }[location]
+    root = parent / "publications" / "current"
     config_file = config_directory / "settings.yaml"
     config_file.write_text(
         yaml.safe_dump(
             {
                 "destinations": [{"id": "screen", "type": "publish", "audience": "internal"}],
                 "fonts": {"pools": {"default": ["@builtin"]}},
-                "storage": {"publish": str(root) if absolute else "publications/current"},
+                "storage": {
+                    "publish": str(root) if absolute else os.path.relpath(root, config_directory),
+                    "state": str(paths.state_directory),
+                    "artifacts": str(paths.artifacts_directory),
+                },
             }
         ),
         encoding="utf-8",
     )
     configuration = load_application_config(config_file)
     store = PublicationStore.from_configuration(configuration, application_paths=paths)
+    sentinels = (
+        paths.config_file,
+        paths.content_directory / "entry.yaml",
+        paths.assets_directory / "fonts" / "custom.ttf",
+        config_directory / "content" / "entry.yaml",
+        config_directory / "assets" / "backgrounds" / "custom.png",
+        paths.state_file,
+        paths.history_file,
+        paths.state_directory / "publication.json",
+        paths.state_directory / "global-history.19.jsonl",
+        paths.artifacts_directory / "prepared.png",
+        paths.cache_directory / "cached",
+    )
+    for path in sentinels:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"protected")
+    config_contents = config_file.read_bytes()
 
-    with _image() as image:
-        store.publish("screen", image, _metadata("pub-1"), audience="internal")
-
+    for publication_id, value in (("pub-1", 1), ("pub-2", 2)):
+        with _image(value) as image:
+            store.publish("screen", image, _metadata(publication_id), audience="internal")
+        dataset = store.read_current("screen")
+        assert dataset.manifest.publication_id == publication_id
+        assert dataset.metadata == _metadata(publication_id)
+        with Image.open(BytesIO(dataset.image)) as decoded:
+            assert decoded.getpixel((0, 0)) == (value, 0, 0)
+        assert sorted(path.name for path in (root / "screen").iterdir()) == [
+            ".refrain-owned",
+            "manifest.json",
+            f"{publication_id}.json",
+            f"{publication_id}.png",
+        ]
+        assert all(path.read_bytes() == b"protected" for path in sentinels)
+        assert config_file.read_bytes() == config_contents
     assert store.root == root
-    assert store.read_current("screen").manifest.publication_id == "pub-1"
-    assert config_file.is_file()
 
 
 @pytest.mark.parametrize(
@@ -934,20 +985,38 @@ def test_standard_state_future_history_segment_is_protected(tmp_path: Path) -> N
         validate_publication_root(root, application_paths=paths)
 
 
-def test_custom_root_cannot_be_inside_a_standard_purge_tree(tmp_path: Path) -> None:
-    paths = _paths(tmp_path / "installation")
-    custom_root = Path(paths.operational_directory) / "family-publications"
-    store = PublicationStore(custom_root, application_paths=paths)
-
-    with _image() as image, pytest.raises(PublicationStorageError, match="purge-owned directory"):
-        store.publish("screen", image, _metadata("publication-1"), audience="internal")
-
-    assert not custom_root.exists()
+@pytest.mark.parametrize("windows_layout", [False, True], ids=["linux-layout", "windows-layout"])
+def test_standard_protected_storage_remains_rejected(tmp_path: Path, windows_layout: bool) -> None:
+    paths = _paths(tmp_path / "installation", windows_layout=windows_layout)
+    roots = (
+        paths.config_directory,
+        paths.config_file,
+        paths.content_directory,
+        paths.assets_directory,
+        paths.operational_directory,
+        paths.state_directory,
+        paths.state_file,
+        paths.history_file,
+        paths.state_directory / "publication.json",
+        paths.state_directory / "global-history.20.jsonl",
+        paths.cache_directory,
+        paths.artifacts_directory,
+        paths.ownership_file,
+        paths.control_metadata_file,
+    )
+    for root in roots:
+        with pytest.raises(PublicationStorageError, match="overlaps protected"):
+            validate_publication_root(root, application_paths=paths)
+    assert not paths.config_directory.exists()
+    assert not paths.operational_directory.exists()
 
 
 @pytest.mark.parametrize("use_standard_root", [True, False], ids=["standard", "external-custom"])
-def test_standard_and_external_custom_roots_are_accepted(tmp_path: Path, use_standard_root: bool) -> None:
-    paths = _paths(tmp_path / "installation")
+@pytest.mark.parametrize("windows_layout", [False, True], ids=["linux-layout", "windows-layout"])
+def test_standard_and_external_custom_roots_are_accepted(
+    tmp_path: Path, use_standard_root: bool, windows_layout: bool
+) -> None:
+    paths = _paths(tmp_path / "installation", windows_layout=windows_layout)
     root = Path(paths.publish_directory) if use_standard_root else tmp_path / "family-publications"
     store = PublicationStore(root, application_paths=paths)
 
@@ -962,7 +1031,7 @@ def test_custom_root_cannot_be_nested_under_standard_publication_storage(tmp_pat
     custom_root = Path(paths.publish_directory) / "custom"
     store = PublicationStore(custom_root, application_paths=paths)
 
-    with _image() as image, pytest.raises(PublicationStorageError, match="purge-owned directory"):
+    with _image() as image, pytest.raises(PublicationStorageError, match="overlaps protected"):
         store.publish("screen", image, _metadata("publication-1"), audience="internal")
 
     assert not paths.publish_directory.exists()

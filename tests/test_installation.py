@@ -1346,9 +1346,21 @@ def test_cancelled_purge_preserves_assets_and_describes_their_deletion_scope(
     assert cli.main(["--purge"]) == 1
 
     assert captured["confirmation"] == "PURGE REFRAIN"
-    assert "custom fonts, backgrounds, and decorations" in captured["description"]
-    assert paths.assets_directory in captured["locations"]
-    assert paths.publish_directory in captured["locations"]
+    assert captured["description"] == (
+        "WARNING: this permanently removes the standard Refrain installation directories and all their contents, "
+        "including any custom storage located within them. Filesystem redirections are not followed. "
+        "Data outside these directories is not removed."
+    )
+    assert captured["locations"] == (
+        paths.config_directory,
+        paths.content_directory,
+        paths.assets_directory,
+        *paths.asset_directories,
+        paths.state_directory,
+        paths.cache_directory,
+        paths.artifacts_directory,
+        paths.publish_directory,
+    )
     assert custom_asset.read_bytes() == b"custom font"
 
 
