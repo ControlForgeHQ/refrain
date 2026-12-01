@@ -262,7 +262,9 @@ def _is_link(path: Path) -> bool:
 def _exists(path: Path) -> bool:
     try:
         path.lstat()
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if getattr(error, "winerror", None) not in (None, 2, 3):
+            raise
         return False
     return True
 
@@ -373,6 +375,8 @@ class PreparedImageArtifactVariant:
                     raise
                 return image
         except FileNotFoundError as error:
+            if getattr(error, "winerror", None) not in (None, 2, 3):
+                raise ArtifactAccessError(f"cannot access prepared stage {path}: {error}") from error
             raise ArtifactValidationError(f"invalid prepared stage {path}: {error}") from error
         except OSError as error:
             if error.errno is not None:
@@ -407,6 +411,8 @@ class PreparedImageArtifactVariant:
                 document["rendered_qr"] = copy.deepcopy(self._qr_declaration)
             return document
         except FileNotFoundError as error:
+            if getattr(error, "winerror", None) not in (None, 2, 3):
+                raise ArtifactAccessError(f"cannot access prepared metadata {path}: {error}") from error
             raise ArtifactValidationError(f"invalid prepared metadata {path}: {error}") from error
         except OSError as error:
             if error.errno is not None:
@@ -496,7 +502,9 @@ class PreparedImageArtifactStore:
         for path in (*reversed(self.root.parents), self.root):
             try:
                 status = path.lstat()
-            except FileNotFoundError:
+            except FileNotFoundError as error:
+                if getattr(error, "winerror", None) not in (None, 2, 3):
+                    raise
                 continue
             if _is_link(path):
                 raise ValueError(f"artifact root cannot traverse a symbolic link or junction: {path}")
@@ -570,10 +578,10 @@ class PreparedImageArtifactStore:
                     checkpoint,
                     qr_declaration,
                 )
-        result, missing = self.load_groups(
+        result = self.load(
             revision, stages, tuple(variants), snapshot=snapshot, checkpoint=checkpoint, qr_declaration=qr_declaration
         )
-        if missing:
+        if result is None:
             raise ArtifactValidationError("stored preparation groups are not complete")
         return result
 
@@ -606,12 +614,12 @@ class PreparedImageArtifactStore:
             qr_declaration,
             produce=produce,
         )
-        result, missing = self.load_groups(
-            revision, stages, (key,), snapshot=snapshot, checkpoint=checkpoint, qr_declaration=qr_declaration
+        result = self._load_group(
+            revision, stages, presentation, (specification,), snapshot, checkpoint, qr_declaration
         )
-        if missing:
+        if result is None:
             raise ArtifactValidationError("stored preparation groups are not complete")
-        return result
+        return PreparedImageArtifactSet(revision, self.root / f"revision-{revision}", result.variants)
 
     def _store_group(
         self,
@@ -684,6 +692,8 @@ class PreparedImageArtifactStore:
         payload = directory / f"images-{token}"
         published = False
         temporary_created = False
+        payload_created = False
+        manifest_replace_started = False
         try:
             self._check_root()
             _create_directories(self.root)
@@ -818,8 +828,15 @@ class PreparedImageArtifactStore:
                 _sync_directory(temporary / _variant_directory_name(specification))
             _sync_directory(temporary)
             os.replace(temporary, payload)
+            payload_created = True
             _sync_directory(self.root)
             _sync_directory(directory)
+            for variant in stored_variants.values():
+                for index in range(len(expected_stages)):
+                    with variant.load_stage(index):
+                        pass
+                    variant.load_association(index)
+            manifest_replace_started = True
             os.replace(payload / "manifest.json", directory / "manifest.json")
             published = True
             for specification in specifications:
@@ -840,6 +857,8 @@ class PreparedImageArtifactStore:
         finally:
             if temporary_created and temporary.is_dir() and not _is_link(temporary):
                 shutil.rmtree(temporary, ignore_errors=True)
+            if payload_created and not manifest_replace_started:
+                shutil.rmtree(payload, ignore_errors=True)
         group_variants = {
             _variant_key(specification, presentation, qr_declaration): variant
             for specification, variant in stored_variants.items()
@@ -1087,6 +1106,8 @@ class PreparedImageArtifactStore:
                         raise ValueError("effective presentation or QR changes between stages")
             return result
         except FileNotFoundError as error:
+            if getattr(error, "winerror", None) not in (None, 2, 3):
+                raise ArtifactAccessError(f"cannot access prepared images at {directory}: {error}") from error
             raise ArtifactValidationError(f"invalid prepared images at {directory}: {error}") from error
         except OSError as error:
             raise ArtifactAccessError(f"cannot access prepared images at {directory}: {error}") from error
@@ -1230,7 +1251,9 @@ def _manifest_payload(directory: Path, revision: int) -> str | None:
             return None
         _require_directory(directory / name)
         return name
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if getattr(error, "winerror", None) not in (None, 2, 3):
+            raise
         return None
     except OSError:
         raise

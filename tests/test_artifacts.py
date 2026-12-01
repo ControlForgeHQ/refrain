@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import gc
 import hashlib
 import json
@@ -645,6 +646,79 @@ def test_replacement_and_validation_release_images(store, snapshot, images, monk
     assert all(reference() is None for reference in references)
     with previous.load_stage(_SPECIFICATION, 0) as image:
         assert image.tobytes() == images[0].tobytes()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_final_path_access_failure_preserves_manifest_and_does_not_accumulate(
+    store, snapshot, images, monkeypatch, existing
+) -> None:
+    previous = _store_one(store, 1, snapshot, images) if existing else None
+    group = artifacts._group_directory(
+        store.root, 1, DestinationPresentation(), _SPECIFICATION, _checkpoint(1, _committed(snapshot)), None
+    )
+    manifest = (group / "manifest.json").read_bytes() if existing else None
+    original_open = Path.open
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if path.name == "stage-0.png" and path.parent.parent.name.startswith("images-"):
+            failed_paths.append(path)
+            raise OSError(errno.ENAMETOOLONG, "controlled final-path access failure", str(path))
+        return original_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        for _ in range(3):
+            with pytest.raises(ArtifactAccessError) as failure:
+                _store_one(store, 1, snapshot, images)
+            assert str(failed_paths[-1]) in str(failure.value)
+            assert "cannot access prepared stage" in str(failure.value)
+            assert {path.name for path in group.glob("images-*")} == (
+                {_variant(previous).stage_paths[0].parent.parent.name} if existing else set()
+            )
+            if existing:
+                assert (group / "manifest.json").read_bytes() == manifest
+            else:
+                assert not (group / "manifest.json").exists()
+    assert len(failed_paths) == 3
+    recovered = _store_one(store, 1, snapshot, images)
+    with recovered.load_stage(_SPECIFICATION, 0) as image:
+        assert image.tobytes() == images[0].tobytes()
+
+
+def test_windows_path_access_error_is_not_a_missing_stage(store, snapshot, images, monkeypatch) -> None:
+    result = _store_one(store, 1, snapshot, images)
+    path = _variant(result).stage_paths[0]
+    original_open = Path.open
+
+    def fail_with_windows_error(candidate, *args, **kwargs):
+        if candidate == path:
+            error = FileNotFoundError(errno.ENOENT, "controlled Windows path failure", str(candidate))
+            error.winerror = 206
+            raise error
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_with_windows_error)
+    with pytest.raises(ArtifactAccessError) as failure:
+        store.load_groups(
+            1,
+            snapshot,
+            (_SPECIFICATION,),
+            snapshot=_committed(snapshot),
+            checkpoint=_checkpoint(1, _committed(snapshot)),
+            qr_declaration=None,
+        )
+    assert str(path) in str(failure.value)
+    assert "cannot access prepared stage" in str(failure.value)
+
+
+def test_post_publication_validation_preserves_original_diagnostic(store, snapshot, images, monkeypatch) -> None:
+    def reject_group(*args, **kwargs):
+        raise ArtifactValidationError("controlled invalid published manifest")
+
+    monkeypatch.setattr(store, "_load_group", reject_group)
+    with pytest.raises(ArtifactValidationError, match="controlled invalid published manifest"):
+        _store_one(store, 1, snapshot, images)
 
 
 def test_reveal_advancement_reuses_artifacts_and_artifact_operations_do_not_modify_state(
