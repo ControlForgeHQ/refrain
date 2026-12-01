@@ -170,7 +170,7 @@ def test_push_passes_discovered_audiences_and_images_to_client(monkeypatch: pyte
     monkeypatch.setattr(
         viewer, "resolve_application_paths", lambda: SimpleNamespace(control_metadata_file=tmp_path / "endpoint.json")
     )
-    monkeypatch.setattr(viewer, "load_application_config", lambda _path: object())
+    monkeypatch.setattr(viewer, "load_application_config", lambda _path, **kwargs: object())
     monkeypatch.setattr(viewer, "_render_push_variants", lambda *_args, **_kwargs: images)
     assert (
         viewer._run_push(

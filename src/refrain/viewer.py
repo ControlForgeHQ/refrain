@@ -590,6 +590,14 @@ def run_viewer(
 ) -> None:
     """Load one configuration and render/export a single presentation."""
     current_time = datetime.now(timezone.utc) if reveal_stage is not None else None
+    if render_as is not None:
+        if aspect is not None or resolution is not None:
+            raise ViewerError("--render-as cannot be combined with --aspect or --resolution")
+        if audience is not None:
+            raise ViewerError("--render-as cannot be combined with --audience")
+        specification = None
+    else:
+        specification = _output_specification("16:10" if aspect is None else aspect, resolution)
     if config_file is None:
         try:
             config_file = resolve_application_paths().config_file
@@ -602,19 +610,21 @@ def run_viewer(
             "--config"
         )
     try:
-        configuration = load_application_config(config_path)
+        configuration = load_application_config(
+            config_path,
+            **(
+                {"presentation_destination": render_as}
+                if render_as is not None
+                else {"presentation_aspects": (specification.aspect_ratio,)}
+            ),
+        )
     except ApplicationConfigurationError as error:
         raise ViewerError(f"application configuration is invalid: {error}") from error
 
     if render_as is not None:
-        if aspect is not None or resolution is not None:
-            raise ViewerError("--render-as cannot be combined with --aspect or --resolution")
-        if audience is not None:
-            raise ViewerError("--render-as cannot be combined with --audience")
         destination_type, specification, audience = _resolve_render_destination(configuration, render_as)
     else:
         destination_type = None
-        specification = _output_specification("16:10" if aspect is None else aspect, resolution)
     image = render_preview(
         configuration,
         selector,
@@ -651,6 +661,7 @@ def run_publication_viewer(
     debug_layout: bool = False,
 ) -> None:
     """Load rendering resources and reconstruct one completed scheduled publication."""
+    specification = _output_specification("16:10" if aspect is None else aspect, resolution)
     if config_file is None:
         try:
             config_file = resolve_application_paths().config_file
@@ -663,11 +674,10 @@ def run_publication_viewer(
             "--config"
         )
     try:
-        configuration = load_application_config(config_path)
+        configuration = load_application_config(config_path, presentation_aspects=(specification.aspect_ratio,))
     except ApplicationConfigurationError as error:
         raise ViewerError(f"application configuration is invalid: {error}") from error
     document = _read_publication_metadata(publication_file)
-    specification = _output_specification("16:10" if aspect is None else aspect, resolution)
     image = render_publication(
         configuration,
         document,
@@ -921,7 +931,12 @@ def _run_push(
             )
             return 1
         try:
-            configuration = load_application_config(config_path)
+            configuration = load_application_config(
+                config_path,
+                presentation_aspects=tuple(
+                    sorted({destination["output_specification"].aspect_ratio for destination in selected})
+                ),
+            )
         except ApplicationConfigurationError as error:
             print(f"refrain-viewer: application configuration is invalid: {error}", file=sys.stderr)
             return 1

@@ -1069,8 +1069,22 @@ def _load_layer_image(path: Union[Path, Traversable], category: str) -> Image.Im
         return image
 
 
-def load_application_config(config_file: Union[str, Path]) -> ApplicationConfiguration:
-    """Load configuration, applying documented defaults and logging recoverable problems."""
+def load_application_config(
+    config_file: Union[str, Path],
+    *,
+    presentation_aspects: tuple[str, ...] | None = None,
+    presentation_destination: str | None = None,
+) -> ApplicationConfiguration:
+    """Load resources and validate insets for the consuming operation.
+
+    Omitted presentation context uses every configured destination aspect.
+    """
+    if presentation_aspects is not None and presentation_destination is not None:
+        raise ValueError("presentation aspects and destination are mutually exclusive")
+    if presentation_aspects is not None and (
+        not presentation_aspects or any(aspect not in SUPPORTED_PRESENTATION_ASPECTS for aspect in presentation_aspects)
+    ):
+        raise ValueError("presentation aspects must be a nonempty collection of supported aspects")
     file = Path(config_file).absolute()
     diagnostics: list[ConfigurationDiagnostic] = []
     fatal_diagnostics: list[ConfigurationDiagnostic] = []
@@ -1108,12 +1122,24 @@ def load_application_config(config_file: Union[str, Path]) -> ApplicationConfigu
     palette = _parse_palette(data, report)
 
     display_backends = _parse_destinations(data, report)
-    configured_aspects = tuple(
-        sorted({output.output_specification.aspect_ratio for backend in display_backends for output in backend.outputs})
+    outputs = tuple(output for backend in display_backends for output in backend.outputs)
+    if presentation_destination is not None:
+        outputs = tuple(output for output in outputs if output.identifier == presentation_destination)
+        if not outputs:
+            report(
+                "destinations",
+                f"destination {presentation_destination!r} is not configured; "
+                "check the configuration and destination ID",
+                logging.ERROR,
+            )
+    applicable_aspects = (
+        tuple(sorted({output.output_specification.aspect_ratio for output in outputs}))
+        if presentation_aspects is None
+        else tuple(sorted(set(presentation_aspects)))
     )
     day_start, reveal = _parse_scheduling(data, report)
     content_directory, storage = _parse_storage(data, file, report)
-    presentation_insets, information_view_duration, qr_defaults = _parse_presentation(data, report, configured_aspects)
+    presentation_insets, information_view_duration, qr_defaults = _parse_presentation(data, report, applicable_aspects)
 
     package_root = files("refrain")
     fonts_data = _mapping(data.get("fonts", {}), "fonts", report)
@@ -1136,7 +1162,7 @@ def load_application_config(config_file: Union[str, Path]) -> ApplicationConfigu
         font_registry,
         background_registry,
         palette,
-        configured_aspects,
+        applicable_aspects,
         report,
     )
     text_data = _mapping(data.get("text", {}), "text", report)

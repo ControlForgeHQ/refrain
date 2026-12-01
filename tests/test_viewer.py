@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import struct
 import zlib
 from collections.abc import Callable
@@ -16,9 +17,10 @@ import refrain.application as application
 import refrain.display
 import refrain.local_time as local_time
 import refrain.preparation as preparation
+import refrain.publication_metadata as publication_metadata
 import refrain.viewer as viewer
 from refrain.checkpoint import build_content_checkpoint
-from refrain.config import ApplicationConfiguration, load_application_config
+from refrain.config import ApplicationConfiguration, ApplicationConfigurationError, load_application_config
 from refrain.content import load_content_library
 from refrain.display.coordinator import PublicationResult, PublicationStatus
 from refrain.geometry import ResolvedOutputSpecification
@@ -364,9 +366,9 @@ def test_reveal_stage_captures_invocation_time_before_loading_inputs(
     )
     load = viewer.load_application_config
 
-    def load_after_boundary(path):
+    def load_after_boundary(path, **kwargs):
         clock[0] = datetime(2026, 11, 25, 6, 1, tzinfo=timezone.utc)
-        return load(path)
+        return load(path, **kwargs)
 
     monkeypatch.setattr(viewer, "load_application_config", load_after_boundary)
     captured = []
@@ -607,6 +609,211 @@ def test_viewer_validates_insets_for_its_selected_aspect(tmp_path: Path) -> None
         assert image.size == (320, 192)
     finally:
         image.close()
+
+
+def _aspect_sensitive_configuration(root: Path, *, global_insets: bool) -> Path:
+    config_path, _ = _workspace(root)
+    text = _CONFIG.replace(
+        "    audience: internal\n",
+        "    audience: internal\n"
+        '    aspect_ratio: "4:3"\n'
+        "    resolution: [320, 240]\n"
+        "  - id: wide\n"
+        "    type: publish\n"
+        "    audience: internal\n"
+        '    aspect_ratio: "16:10"\n'
+        "    resolution: [320, 200]\n",
+        1,
+    )
+    if global_insets:
+        text = text.replace(
+            "presentation:\n",
+            "presentation:\n  insets: {left: 1600, right: 1600, top: 0, bottom: 0}\n",
+        )
+    else:
+        _write_aspect_sensitive_decoration(root)
+        text += '\ndecorations:\n  pools:\n    default: ["none"]\n    scoped: ["wide-only"]\n    nested: ["@scoped"]\n'
+    config_path.write_text(text, encoding="utf-8")
+    return config_path
+
+
+def _write_aspect_sensitive_decoration(root: Path) -> None:
+    package = root / "assets" / "decorations" / "wide-only"
+    package.mkdir(parents=True)
+    with Image.new("RGBA", (1, 1), (0, 0, 0, 0)) as layer:
+        layer.save(package / "layer.png")
+    (package / "decoration.yaml").write_text(
+        "format: 1\nid: wide-only\n"
+        "presentation_insets: {left: 1600, right: 1600, top: 0, bottom: 0}\n"
+        "font: test-font\nbackground: none\ntintable: false\n"
+        "layers:\n  - image: layer.png\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("aspect", [None, "5:3", "16:9", "16:10", "4:3"])
+@pytest.mark.parametrize("global_insets", [False, True])
+def test_local_viewer_loads_insets_for_only_requested_aspect(
+    tmp_path: Path, aspect: str | None, global_insets: bool
+) -> None:
+    config = _aspect_sensitive_configuration(tmp_path, global_insets=global_insets)
+    output = tmp_path / "out.png"
+    arguments = dict(
+        config_file=config,
+        selector=("@preview", 1),
+        aspect=aspect,
+        resolution=(320, 200),
+        output=output,
+        overrides=PresentationOverrides() if global_insets else PresentationOverrides(decoration="@nested"),
+    )
+    if aspect == "4:3":
+        with pytest.raises(viewer.ViewerError, match="configuration is invalid|no selectable candidates"):
+            viewer.run_viewer(**arguments)
+        assert not output.exists()
+    else:
+        viewer.run_viewer(**arguments)
+        with Image.open(output) as image:
+            assert image.size == (320, 200)
+
+
+@pytest.mark.parametrize("publication", [False, True])
+@pytest.mark.parametrize("geometry", [{"aspect": "invalid"}, {"resolution": (0, 200)}])
+def test_programmatic_viewer_reports_invalid_output_before_loading_configuration(
+    monkeypatch: pytest.MonkeyPatch, publication: bool, geometry: dict[str, object]
+) -> None:
+    monkeypatch.setattr(viewer, "load_application_config", lambda *args, **kwargs: pytest.fail("configuration loaded"))
+    with pytest.raises(viewer.ViewerError, match="unsupported output aspect|invalid output resolution"):
+        if publication:
+            viewer.run_publication_viewer("unused.json", **geometry)
+        else:
+            viewer.run_viewer(**geometry)
+
+
+@pytest.mark.parametrize("conflict", [{"aspect": "16:10"}, {"resolution": (320, 200)}, {"audience": "internal"}])
+def test_programmatic_render_as_reports_conflicts_before_loading_configuration(
+    monkeypatch: pytest.MonkeyPatch, conflict: dict[str, object]
+) -> None:
+    monkeypatch.setattr(viewer, "load_application_config", lambda *args, **kwargs: pytest.fail("configuration loaded"))
+    with pytest.raises(viewer.ViewerError, match="--render-as cannot be combined"):
+        viewer.run_viewer(render_as="wide", **conflict)
+
+
+@pytest.mark.parametrize("global_insets", [False, True])
+def test_resident_default_and_named_emulation_use_their_own_aspects(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, global_insets: bool
+) -> None:
+    config = _aspect_sensitive_configuration(tmp_path, global_insets=global_insets)
+    if global_insets:
+        with pytest.raises(ApplicationConfigurationError, match="presentation.insets"):
+            load_application_config(config)
+        assert any(
+            record.levelno == logging.ERROR and "presentation.insets" in record.message for record in caplog.records
+        )
+    else:
+        resident = load_application_config(config)
+        assert "wide-only" not in resident.decorations
+        assert resident.decoration_pools["nested"] == ()
+        assert any(
+            record.levelno == logging.WARNING and "presentation_insets" in record.message for record in caplog.records
+        )
+    for destination in ("wide", "configured-output"):
+        arguments = dict(
+            config_file=config,
+            selector=("@preview", 1),
+            render_as=destination,
+            output=tmp_path / f"{destination}.png",
+            overrides=PresentationOverrides() if global_insets else PresentationOverrides(decoration="wide-only"),
+        )
+        if destination == "configured-output":
+            with pytest.raises(viewer.ViewerError, match="configuration is invalid|not registered"):
+                viewer.run_viewer(**arguments)
+        else:
+            viewer.run_viewer(**arguments)
+
+
+@pytest.mark.parametrize("global_insets", [False, True])
+def test_requested_shorter_canvas_revalidates_insets_and_registration(tmp_path: Path, global_insets: bool) -> None:
+    config = _aspect_sensitive_configuration(tmp_path, global_insets=global_insets)
+    inset_source = config if global_insets else tmp_path / "assets" / "decorations" / "wide-only" / "decoration.yaml"
+    inset_source.write_text(
+        inset_source.read_text(encoding="utf-8").replace(
+            "{left: 1600, right: 1600, top: 0, bottom: 0}", "{left: 0, right: 0, top: 1100, bottom: 1100}"
+        ),
+        encoding="utf-8",
+    )
+    resident = load_application_config(config)
+    if not global_insets:
+        assert "wide-only" in resident.decorations
+    with pytest.raises(viewer.ViewerError, match="configuration is invalid|no selectable candidates"):
+        viewer.run_viewer(
+            config_file=config,
+            aspect="16:9",
+            resolution=(320, 180),
+            output=tmp_path / "short.png",
+            overrides=PresentationOverrides() if global_insets else PresentationOverrides(decoration="@nested"),
+        )
+    if not global_insets:
+        shorter = load_application_config(config, presentation_aspects=("16:9",))
+        taller = load_application_config(config, presentation_aspects=("4:3",))
+        assert "wide-only" not in shorter.decorations
+        assert shorter.decoration_pools["nested"] == ()
+        assert "wide-only" in taller.decorations
+        assert taller.decoration_pools["nested"] == ("wide-only",)
+
+
+def test_operation_scoped_decoration_pools_preferences_and_fallback(tmp_path: Path) -> None:
+    config = _aspect_sensitive_configuration(tmp_path, global_insets=False)
+    entry_path = tmp_path / "content" / "entry.yaml"
+    entry_path.write_text(_ENTRY + "decoration: wide-only\n", encoding="utf-8")
+    wide = load_application_config(config, presentation_aspects=("16:10",))
+    narrow = load_application_config(config, presentation_aspects=("4:3",))
+    assert wide.decoration_pools["nested"] == ("wide-only",)
+    assert narrow.decoration_pools["nested"] == ()
+    assert wide.default_decorations == narrow.default_decorations == ("none",)
+    for configuration, aspect, expected in ((wide, "16:10", "wide-only"), (narrow, "4:3", "none")):
+        entry, quotation = viewer._select_entry(configuration, ("requested-entry", 1))
+        snapshot = build_presentation_snapshot(configuration, entry, quotation, date(2026, 11, 16))
+        canonical = resolve_canonical_presentation(snapshot, configuration)
+        assert canonical["decoration"] == expected
+        image = viewer.render_preview(
+            configuration, ("requested-entry", 1), ResolvedOutputSpecification(aspect, (320, 200))
+        )
+        image.close()
+    image = viewer.render_preview(
+        wide,
+        ("requested-entry", 1),
+        ResolvedOutputSpecification("16:10", (320, 200)),
+        overrides=PresentationOverrides(decoration="none"),
+    )
+    image.close()
+
+
+@pytest.mark.parametrize("global_insets", [False, True])
+def test_reconstruction_loads_only_requested_not_original_or_configured_aspects(
+    tmp_path: Path, global_insets: bool
+) -> None:
+    extra = "\ndecorations:\n  pools:\n    default: [wide-only]\n    scoped: [wide-only]\n" if not global_insets else ""
+    config, _, publication, _ = _completed_publication(
+        tmp_path,
+        configuration_text=_CONFIG + extra,
+        resource_setup=None if global_insets else _write_aspect_sensitive_decoration,
+        specification=ResolvedOutputSpecification("4:3" if global_insets else "16:10", (320, 200)),
+    )
+    text = config.read_text(encoding="utf-8").replace(
+        "    audience: internal\n",
+        '    audience: internal\n    aspect_ratio: "4:3"\n    resolution: [320, 240]\n',
+        1,
+    )
+    if global_insets:
+        text = text.replace(
+            "presentation:\n", "presentation:\n  insets: {left: 1600, right: 1600, top: 0, bottom: 0}\n"
+        )
+    config.write_text(text, encoding="utf-8")
+    viewer.run_publication_viewer(publication, config_file=config, resolution=(320, 200), output=tmp_path / "wide.png")
+    with pytest.raises(viewer.ViewerError, match="configuration is invalid|unavailable"):
+        viewer.run_publication_viewer(
+            publication, config_file=config, aspect="4:3", resolution=(320, 240), output=tmp_path / "narrow.png"
+        )
 
 
 def test_default_entry_selects_medium_preview_and_explicit_selector_matches(tmp_path: Path) -> None:
@@ -892,12 +1099,24 @@ def test_publication_input_rejects_oversized_documents(tmp_path: Path, monkeypat
         viewer._read_publication_metadata(path)
 
 
-def test_publication_input_converts_deep_json_recursion_to_cli_error(tmp_path: Path) -> None:
+def test_publication_input_rejects_deep_invalid_json(tmp_path: Path) -> None:
     path = tmp_path / "publication.json"
     nested = b"[" * 10000 + b"0" + b"]" * 10000
     path.write_bytes(b'{"schema_version":1,"publication":' + nested + b"}")
 
-    with pytest.raises(viewer.ViewerError, match="invalid publication metadata JSON"):
+    with pytest.raises(viewer.ViewerError, match="invalid publication metadata"):
+        viewer._read_publication_metadata(path)
+
+
+def test_publication_input_converts_parser_recursion_to_cli_error(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "publication.json"
+    path.write_text("{}", encoding="utf-8")
+
+    def recursive_parser(*args, **kwargs):
+        raise RecursionError("controlled parser recursion")
+
+    monkeypatch.setattr(publication_metadata.json, "loads", recursive_parser)
+    with pytest.raises(viewer.ViewerError, match="invalid publication metadata JSON: controlled parser recursion"):
         viewer._read_publication_metadata(path)
 
 
@@ -2817,7 +3036,7 @@ def test_push_all_uses_discovery_geometry_deduplicates_images_and_reports_admiss
                 {identifier: (True, None) for identifier in specifications},
             )
 
-    def load_configuration(path):
+    def load_configuration(path, **kwargs):
         calls.append("load")
         return configuration
 
@@ -2854,6 +3073,69 @@ def test_push_all_uses_discovery_geometry_deduplicates_images_and_reports_admiss
     assert captured["images"] == rendered
 
 
+@pytest.mark.parametrize("target,include_narrow", [("wide", True), ("@all", False), ("@all", True)])
+@pytest.mark.parametrize("selection", ["global", "direct", "pool", "preference"])
+def test_generated_push_inset_scope_uses_selected_discovered_aspects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, include_narrow: bool, selection: str
+) -> None:
+    config = _aspect_sensitive_configuration(tmp_path, global_insets=selection == "global")
+    if selection == "preference":
+        (tmp_path / "content" / "entry.yaml").write_text(_ENTRY + "decoration: wide-only\n", encoding="utf-8")
+    destinations = (
+        _push_destination("wide", ResolvedOutputSpecification("16:10", (320, 200))),
+        _push_destination("other", ResolvedOutputSpecification("5:3", (320, 192))),
+        _push_destination(
+            "narrow",
+            ResolvedOutputSpecification("4:3", (320, 240)),
+            participating=include_narrow,
+            withdrawn=not include_narrow,
+        ),
+    )
+    published = []
+    canonical_decorations = []
+    resolve = viewer.resolve_canonical_presentation
+
+    def resolve_presentation(*args, **kwargs):
+        canonical = resolve(*args, **kwargs)
+        canonical_decorations.append(canonical["decoration"])
+        return canonical
+
+    class Client:
+        def __init__(self, _path):
+            pass
+
+        def discover(self):
+            return destinations
+
+        def publish_transient(self, runtime_target, specifications, images, *, audiences, on_accepted):
+            published.append(set(images))
+            assert runtime_target == target
+            assert set(images) == set(specifications) == set(audiences)
+            for identifier, image in images.items():
+                assert image.size == specifications[identifier].requested_output_size
+            on_accepted()
+            return PublicationResult(PublicationStatus.SUCCEEDED, {identifier: (True, None) for identifier in images})
+
+    monkeypatch.setattr(
+        viewer, "resolve_application_paths", lambda: SimpleNamespace(control_metadata_file=tmp_path / "endpoint.json")
+    )
+    monkeypatch.setattr(viewer, "RuntimeControlClient", Client)
+    monkeypatch.setattr(viewer, "resolve_canonical_presentation", resolve_presentation)
+    arguments = ["--config", str(config), "--entry", "requested-entry", "--push", target]
+    if selection in {"direct", "pool"}:
+        arguments += ["--decoration", "wide-only" if selection == "direct" else "@nested"]
+    rejected = target == "@all" and include_narrow and selection != "preference"
+    assert viewer.main(arguments) == (1 if rejected else 0)
+    if rejected:
+        assert not published
+    else:
+        assert published == [
+            {"wide"} if target == "wide" else {d["identifier"] for d in destinations if d["participating"]}
+        ]
+        if selection == "preference":
+            assert canonical_decorations == ["none" if include_narrow and target == "@all" else "wide-only"]
+
+
 def test_explicit_push_preserves_destination_and_failed_participation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2882,7 +3164,7 @@ def test_explicit_push_preserves_destination_and_failed_participation(
 
     monkeypatch.setattr(viewer, "resolve_application_paths", lambda: paths)
     monkeypatch.setattr(viewer, "RuntimeControlClient", Client)
-    monkeypatch.setattr(viewer, "load_application_config", lambda *_: configuration)
+    monkeypatch.setattr(viewer, "load_application_config", lambda *_, **kwargs: configuration)
     monkeypatch.setattr(viewer, "_render_push_variants", lambda *_args, **_kwargs: {"opaque:id": image})
 
     assert viewer.main(["--config", str(config_path), "--push", "opaque:id"]) == 0
@@ -2929,7 +3211,7 @@ def test_push_reports_busy_and_per_destination_failures(
 
     monkeypatch.setattr(viewer, "resolve_application_paths", lambda: paths)
     monkeypatch.setattr(viewer, "RuntimeControlClient", Client)
-    monkeypatch.setattr(viewer, "load_application_config", lambda *_: configuration)
+    monkeypatch.setattr(viewer, "load_application_config", lambda *_, **kwargs: configuration)
     monkeypatch.setattr(viewer, "_render_push_variants", lambda *_args, **_kwargs: {"screen": rendered})
 
     assert viewer.main(["--config", str(config_path), "--push", "screen"]) == 1
@@ -3004,7 +3286,7 @@ def test_push_closes_images_when_submission_raises(
 
     monkeypatch.setattr(viewer, "resolve_application_paths", lambda: paths)
     monkeypatch.setattr(viewer, "RuntimeControlClient", Client)
-    monkeypatch.setattr(viewer, "load_application_config", lambda *_: configuration)
+    monkeypatch.setattr(viewer, "load_application_config", lambda *_, **kwargs: configuration)
     monkeypatch.setattr(viewer, "_render_push_variants", lambda *_args, **_kwargs: {"screen": rendered})
 
     assert viewer.main(["--config", str(config_path), "--push", "screen"]) == 1
