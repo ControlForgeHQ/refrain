@@ -323,8 +323,15 @@ def _publish_scheduled(
     images: Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, Image.Image],
     metadata: Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, dict[str, object]],
     destination_keys: Mapping[str, ResolvedOutputSpecification | PreparedImageVariantKey],
+    *,
+    allow_missing: bool = False,
 ) -> None:
-    coordinator.publish_with_metadata(identity, images, metadata, destination_keys=destination_keys)
+    if allow_missing:
+        coordinator.publish_with_metadata(
+            identity, images, metadata, destination_keys=destination_keys, allow_missing=True
+        )
+    else:
+        coordinator.publish_with_metadata(identity, images, metadata, destination_keys=destination_keys)
 
 
 def _finalize_publication_event(
@@ -431,12 +438,15 @@ def _recover_images(
     configuration: ApplicationConfiguration,
     chooser: random.Random,
     checkpoint: dict[str, object],
-) -> PreparedImageArtifactSet:
+    *,
+    on_error: Callable[[ResolvedOutputSpecification | PreparedImageVariantKey, Exception], None] | None = None,
+) -> PreparedImageArtifactSet | None:
     try:
         declarations = checkpoint["content"]["qr"]
         keys = _destination_keys(configuration, checkpoint)
         variants = {}
         recovered = None
+        attempted = set()
         for backend in configuration.display_backends:
             for output in backend.outputs:
                 declaration = next(
@@ -446,20 +456,30 @@ def _recover_images(
                 if output.presentation.qr_enabled is False:
                     declaration = None
                 key = keys[output.identifier]
-                if key in variants:
+                if key in attempted:
                     continue
-                recovered = recover_prepared_daily_images(
-                    state,
-                    artifact_store,
-                    resolve_reveal_stages(state.snapshot),
-                    configuration,
-                    (key,),
-                    checkpoint=checkpoint,
-                    qr_declaration=declaration,
-                    chooser=chooser,
-                )
-                variants.update(recovered.variants)
+                attempted.add(key)
+                try:
+                    group = recover_prepared_daily_images(
+                        state,
+                        artifact_store,
+                        resolve_reveal_stages(state.snapshot),
+                        configuration,
+                        (key,),
+                        checkpoint=checkpoint,
+                        qr_declaration=declaration,
+                        chooser=chooser,
+                    )
+                except (DailyImagePreparationError, ArtifactStoreError) as error:
+                    if on_error is None:
+                        raise
+                    on_error(key, error)
+                    continue
+                recovered = group
+                variants.update(group.variants)
         if recovered is None:
+            if on_error is not None:
+                return None
             raise DailyImagePreparationError("no configured destination can be prepared")
         return replace(recovered, variants=MappingProxyType(variants))
     except DailyImagePreparationError as error:
@@ -505,6 +525,7 @@ def _refresh_scheduled(
 
     with artifact_lock if artifact_lock is not None else Lock():
         artifacts = _recover_images(state, artifact_store, configuration, chooser, checkpoint)
+        assert artifacts is not None
         images = _load_stage_variants(artifacts, artifacts.variant_keys, identity[1])
         transferred = False
         try:
@@ -655,6 +676,11 @@ def run_application(
     coordinator: DisplayPublicationCoordinator | None = None
     artifacts: PreparedImageArtifactSet | None = None
     artifact_revision: int | None = None
+    preparation_revision: int | None = None
+    preparation_errors: dict[ResolvedOutputSpecification | PreparedImageVariantKey, str] = {}
+    preparation_retry_at = 0.0
+    preparation_retry_delay = 1.0
+    publication_pending = False
     latest_desired: tuple[int, int] | None = None
     pending_history: tuple[int, DailySnapshot, frozenset[str]] | None = None
     last_failure: str | None = None
@@ -683,7 +709,13 @@ def run_application(
         return _local_display_date(wall_clock(), configuration.day_start)
 
     def remember_artifacts(revision: int, recovered: PreparedImageArtifactSet) -> None:
-        nonlocal artifact_revision, artifacts
+        nonlocal artifact_revision, artifacts, publication_pending
+        if (
+            artifact_revision != revision
+            or artifacts is None
+            or set(recovered.variant_keys) - set(artifacts.variant_keys)
+        ):
+            publication_pending = True
         artifact_revision = revision
         artifacts = recovered
 
@@ -979,13 +1011,24 @@ def run_application(
                         latest_desired = (state.revision, stage)
                 with state_lock:
                     checkpoint = _complete_checkpoint(store, state, configuration, chooser)
+                if preparation_revision != state.revision:
+                    preparation_revision = state.revision
+                    preparation_errors.clear()
+                    preparation_retry_at = 0.0
+                    preparation_retry_delay = 1.0
+                    publication_pending = True
                 with state_lock:
                     current_artifacts = artifacts if artifact_revision == state.revision else None
                     if current_artifacts is not None and not current_artifacts.association_matches(checkpoint):
                         artifacts = current_artifacts = None
+                        preparation_retry_at = 0.0
+                        publication_pending = True
                         if coordinator is not None:
                             coordinator.clear_desired()
-                if current_artifacts is None:
+                destination_keys = _destination_keys(configuration, checkpoint)
+                required_keys = set(destination_keys.values())
+                missing_keys = required_keys - set(current_artifacts.variant_keys if current_artifacts else ())
+                if missing_keys and monotonic_clock() >= preparation_retry_at:
                     if coordinator is not None:
                         desired_identity = coordinator.desired_identity
                         if (
@@ -999,19 +1042,41 @@ def run_application(
                         shutdown.wait(0.1)
                         continue
                     try:
+
+                        def report_preparation_failure(key, error):
+                            message = str(error)
+                            if preparation_errors.get(key) != message:
+                                _LOGGER.warning("Cannot prepare scheduled images for %s: %s", key, error)
+                            preparation_errors[key] = message
+
                         recovered = _recover_images(
                             state,
                             artifact_store,
                             configuration,
                             chooser,
                             checkpoint,
+                            on_error=report_preparation_failure,
                         )
-                        try:
-                            artifact_store.cleanup(state.revision, recovered.variant_keys, checkpoint=checkpoint)
-                        except ArtifactStoreError as error:
-                            _LOGGER.warning("Cannot clean obsolete prepared images: %s", error)
+                        if recovered is None:
+                            raise _RetryableApplicationError("cannot recover any scheduled image artifacts")
+                        recovered_keys = set(recovered.variant_keys if recovered else ())
+                        for key in recovered_keys:
+                            if key in preparation_errors:
+                                _LOGGER.info("Scheduled image preparation recovered for %s", key)
+                                preparation_errors.pop(key)
+                        if required_keys <= recovered_keys:
+                            preparation_retry_delay = 1.0
+                            try:
+                                artifact_store.cleanup(state.revision, recovered.variant_keys, checkpoint=checkpoint)
+                            except ArtifactStoreError as error:
+                                _LOGGER.warning("Cannot clean obsolete prepared images: %s", error)
+                        else:
+                            preparation_retry_at = monotonic_clock() + preparation_retry_delay
+                            preparation_retry_delay = min(60.0, preparation_retry_delay * 2)
                         with state_lock:
-                            remember_artifacts(state.revision, recovered)
+                            artifact_revision = state.revision
+                            artifacts = recovered
+                        publication_pending = True
                     finally:
                         artifact_lock.release()
                     continue
@@ -1026,45 +1091,62 @@ def run_application(
                     )
                 if show_information(now, next_scheduling_deadline(now, configuration, state)):
                     continue
-                if coordinator.desired_identity != identity:
-                    images: dict[ResolvedOutputSpecification | PreparedImageVariantKey, Image.Image] | None = None
-                    try:
-                        images = _load_stage_variants(
-                            current_artifacts,
-                            current_artifacts.variant_keys,
-                            stage,
-                        )
-                        metadata = _load_stage_metadata(
-                            current_artifacts,
-                            current_artifacts.variant_keys,
-                            stage,
-                            checkpoint,
-                        )
-                    except ArtifactStoreError as error:
-                        if images is not None:
-                            for image in images.values():
+                if coordinator.desired_identity != identity or publication_pending:
+                    images = {}
+                    metadata = {}
+                    failed_keys = set()
+                    for key in current_artifacts.variant_keys if current_artifacts else ():
+                        image = None
+                        try:
+                            image = _load_stage_variants(current_artifacts, (key,), stage)[key]
+                            association = _load_stage_metadata(current_artifacts, (key,), stage, checkpoint)[key]
+                        except ArtifactStoreError as error:
+                            if image is not None:
                                 image.close()
-                        with state_lock:
-                            if artifacts is current_artifacts:
-                                artifacts = None
-                        raise _RetryableApplicationError(
-                            f"cannot load prepared image for stage {stage}: {error}"
-                        ) from error
-                    assert images is not None
+                            _LOGGER.warning("Cannot load scheduled image for %s at stage %s: %s", key, stage, error)
+                            failed_keys.add(key)
+                            continue
+                        images[key] = image
+                        metadata[key] = association
                     with state_lock:
                         if artifacts is not current_artifacts:
                             for image in images.values():
                                 image.close()
                             continue
+                        if failed_keys:
+                            artifacts = replace(
+                                current_artifacts,
+                                variants=MappingProxyType(
+                                    {
+                                        key: value
+                                        for key, value in current_artifacts.variants.items()
+                                        if key not in failed_keys
+                                    }
+                                ),
+                            )
+                            if not artifacts.variants:
+                                artifacts = None
+                                raise _RetryableApplicationError(f"cannot load any prepared image for stage {stage}")
+                            preparation_retry_at = monotonic_clock() + preparation_retry_delay
+                            preparation_retry_delay = min(60.0, preparation_retry_delay * 2)
                         _publish_scheduled(
-                            coordinator, identity, images, metadata, _destination_keys(configuration, checkpoint)
+                            coordinator,
+                            identity,
+                            images,
+                            metadata,
+                            destination_keys,
+                            allow_missing=not required_keys <= set(images) or coordinator.desired_identity == identity,
                         )
+                        publication_pending = False
                     continue
                 if last_failure is not None:
                     _LOGGER.info("Application operation recovered")
                     last_failure = None
                 retry_delay = 1.0
                 deadline = next_scheduling_deadline(now, configuration, state)
+                if missing_keys:
+                    remaining = max(0.0, preparation_retry_at - monotonic_clock())
+                    deadline = min(deadline, now.astimezone(timezone.utc) + timedelta(seconds=remaining))
                 if not coordinator.expire_all_day_holds(state.snapshot.display_date):
                     continue
                 scheduling_wait(deadline, shutdown, wall_clock=wall_clock, monotonic_clock=monotonic_clock)

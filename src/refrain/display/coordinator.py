@@ -414,12 +414,13 @@ class DisplayPublicationCoordinator:
         metadata: Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, dict[str, object]],
         *,
         destination_keys: Mapping[str, ResolvedOutputSpecification | PreparedImageVariantKey] | None = None,
+        allow_missing: bool = False,
     ) -> None:
         """Publish scheduled images with the metadata from their prepared variants."""
         with self._condition:
             self._publication_metadata[identity] = metadata
             try:
-                self.publish(identity, images, destination_keys=destination_keys)
+                self.publish(identity, images, destination_keys=destination_keys, _allow_missing=allow_missing)
             finally:
                 self._publication_metadata.pop(identity, None)
 
@@ -847,6 +848,7 @@ class DisplayPublicationCoordinator:
             ):
                 state.successful_identity = operation.identity
                 state.successful_at = self._monotonic_clock()
+                state.preparation_error = None
                 if (
                     state.pending is not None
                     and state.pending.identity == operation.identity
@@ -1247,9 +1249,10 @@ class DisplayPublicationCoordinator:
                                     if (
                                         state.pending is not None
                                         and state.pending.allow_missing
+                                        and state.pending.transient
                                         and state.desired_identity == state.pending.identity
                                     ):
-                                        state.preparation_error = "fallback image lost after backend failure"
+                                        state.preparation_error = "prepared image lost after backend failure"
                                     self._release(state.pending)
                                     state.pending = None
                                 if pending_one_shot:
@@ -1411,17 +1414,19 @@ class DisplayPublicationCoordinator:
                             if (
                                 ready.pending is not None
                                 and ready.pending.allow_missing
+                                and ready.pending.transient
                                 and ready.desired_identity == ready.pending.identity
                             ):
-                                ready.preparation_error = "fallback image lost after backend failure"
+                                ready.preparation_error = "prepared image lost after backend failure"
                             if (
                                 one_shot is None
                                 and presentation is not None
                                 and presentation.allow_missing
+                                and presentation.transient
                                 and ready.pending is None
                                 and ready.desired_identity == presentation.identity
                             ):
-                                ready.preparation_error = "fallback image lost after backend failure"
+                                ready.preparation_error = "prepared image lost after backend failure"
                             self._release(ready.pending)
                             ready.pending = None
                         self._signal_all_unavailable()
