@@ -133,6 +133,16 @@ def test_discovery_rejects_reparse_root_before_enumeration(tmp_path: Path, monke
     assert "redirection" in diagnostics_for(tmp_path)[0]
 
 
+def test_deeply_nested_yaml_excludes_only_affected_file(tmp_path: Path, caplog) -> None:
+    write_entry(tmp_path / "valid.yaml", entry_data(id="valid"))
+    (tmp_path / "deep.yaml").write_text("deep: " + "[" * 2000 + "0" + "]" * 2000, encoding="utf-8")
+
+    assert [entry.id for entry in load_content_library(tmp_path)] == ["valid"]
+    assert "deep.yaml" in caplog.text
+    assert "deeply nested" in caplog.text
+    assert "excluded" in caplog.text
+
+
 def test_actions_default_to_empty_and_preserve_order_duplicates_and_opaque_payloads(tmp_path: Path, caplog) -> None:
     payloads = (
         "",

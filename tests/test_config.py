@@ -81,6 +81,27 @@ def diagnostic_fields(path: Path) -> tuple[str, ...]:
     return tuple(diagnostic.field for diagnostic in error.value.diagnostics)
 
 
+def test_deeply_nested_yaml_is_rejected_as_invalid_configuration(tmp_path: Path, caplog) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("deep: " + "[" * 2000 + "0" + "]" * 2000, encoding="utf-8")
+
+    with pytest.raises(ApplicationConfigurationError) as error:
+        load_application_config(path)
+
+    assert str(path) in str(error.value)
+    assert "deeply nested" in str(error.value)
+    assert "invalid or unsupported YAML" in caplog.text
+
+
+def test_yaml_event_parse_recursion_is_reported_as_yaml_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_parse(*args, **kwargs):
+        raise RecursionError("parser recursion")
+
+    monkeypatch.setattr(yaml, "parse", fail_parse)
+    with pytest.raises(yaml.YAMLError, match="deeply nested"):
+        load_yaml("valid: input")
+
+
 def background_configuration(**settings: object) -> dict[str, object]:
     data = configuration_data()
     data["backgrounds"] = {"pools": {key: value for key, value in settings.items() if key != "available"}}
