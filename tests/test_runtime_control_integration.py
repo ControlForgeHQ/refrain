@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import os
 import time
@@ -314,6 +315,56 @@ def test_real_transient_preserves_scheduled_state_and_acknowledgements(resident)
     assert workspace.state.read_bytes() == before_state
     assert workspace.history.read_bytes() == before_history
     assert {path: path.read_bytes() for path in workspace.artifacts.rglob("*") if path.is_file()} == before_artifacts
+
+
+def test_corrupt_transient_preserves_resident_state_and_allows_next_publication(resident):
+    metadata, _, published, _, _, _, _, _, _, _, workspace, coordinator, _, pixels = resident
+    before_state = workspace.state.read_bytes()
+    before_history = workspace.history.read_bytes()
+    before_artifacts = {path: path.read_bytes() for path in workspace.artifacts.rglob("*") if path.is_file()}
+    before_identity = coordinator.desired_identity
+    before_acknowledgements = coordinator.acknowledgements
+    client = RuntimeControlClient(metadata)
+    records = client.discover()
+    specs = {item["identifier"]: item["output_specification"] for item in records}
+    audiences = {item["identifier"]: item["audience"] for item in records}
+    specification = records[0]["output_specification"]
+    with Image.new("RGB", specification.requested_output_size, (17, 81, 93)) as image, io.BytesIO() as data:
+        image.save(data, format="PNG")
+        payload = data.getvalue()[:-12]
+    request = {
+        "version": 1,
+        "operation": "publish",
+        "preflight": True,
+        "target": "@all",
+        "specifications": {key: control_module._spec_to_wire(spec) for key, spec in specs.items()},
+        "images": [
+            {"specification": control_module._spec_to_wire(specification), "encoding": "png", "length": len(payload)}
+        ],
+        "associations": {key: {"audience": audience, "image": 0} for key, audience in audiences.items()},
+    }
+    with _connection(metadata) as connection:
+        connection.send_bytes(json.dumps(request).encode())
+        assert json.loads(connection.recv_bytes())["status"] == "ready"
+        connection.send_bytes(payload)
+        connection.send_bytes(b'{"commit":true}')
+        assert json.loads(connection.recv_bytes())["status"] == "invalid"
+    staging = metadata.with_name(metadata.name + ".transient")
+    deadline = time.monotonic() + 5
+    while staging.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not staging.exists()
+    assert published == ["one", "two"]
+    assert coordinator.desired_identity == before_identity
+    assert coordinator.acknowledgements == before_acknowledgements
+    assert workspace.state.read_bytes() == before_state
+    assert workspace.history.read_bytes() == before_history
+    assert {path: path.read_bytes() for path in workspace.artifacts.rglob("*") if path.is_file()} == before_artifacts
+    with Image.new("RGB", specification.requested_output_size, (17, 81, 93)) as image:
+        result = client.publish_transient("@all", specs, {specification: image}, audiences=audiences)
+    assert result.status.value == "succeeded"
+    assert published == ["one", "two", "one", "two"]
+    assert pixels[-2:] == [(17, 81, 93), (17, 81, 93)]
 
 
 def test_newly_due_scheduled_stage_rejects_transient_before_publication(resident):

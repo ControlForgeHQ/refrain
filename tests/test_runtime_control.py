@@ -4,9 +4,11 @@ import io
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import time
+import zlib
 from dataclasses import replace
 from datetime import date
 from multiprocessing.connection import Client, Connection
@@ -151,6 +153,120 @@ def _png(specification):
     with Image.new("RGB", specification.requested_output_size, (9, 8, 7)) as image, io.BytesIO() as data:
         image.save(data, format="PNG")
         return data.getvalue()
+
+
+@pytest.mark.parametrize("damage", ["missing-end", "partial-end", "end-crc", "idat-crc", "trailing"])
+@pytest.mark.parametrize("multiple", [False, True])
+def test_corrupt_png_rejected_before_transient_admission(runtime, monkeypatch, damage, multiple):
+    path, coordinator, seen, _, _, server = runtime
+    with Image.new("RGB", SPEC.requested_output_size, (3, 4, 5)) as image:
+        result = RuntimeControlClient(path).publish_transient(
+            "@all",
+            {"one": SPEC, "two": SPEC},
+            {SPEC: image},
+            audiences={"one": "internal", "two": "internal"},
+            all_day=True,
+        )
+    assert result.status is PublicationStatus.SUCCEEDED
+    _wait_until(lambda: not server._transient_slot.locked())
+    seen.clear()
+    acknowledgements = coordinator.acknowledgements.copy()
+    holds = {key: state.hold_date for key, state in coordinator._states.items()}
+    admitted = []
+    original = coordinator.publish_transient
+
+    def observe(*args, **kwargs):
+        admitted.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(coordinator, "publish_transient", observe)
+    valid = _png(SPEC)
+    if damage == "missing-end":
+        invalid = valid[:-12]
+    elif damage == "partial-end":
+        invalid = valid[:-1]
+    elif damage == "end-crc":
+        invalid = valid[:-1] + bytes([valid[-1] ^ 1])
+    elif damage == "idat-crc":
+        offset = valid.index(b"IDAT")
+        length = int.from_bytes(valid[offset - 4 : offset], "big")
+        crc = offset + 4 + length
+        invalid = valid[:crc] + bytes([valid[crc] ^ 1]) + valid[crc + 1 :]
+    else:
+        invalid = valid + b"extra"
+    with Image.open(io.BytesIO(invalid)) as decoded:
+        decoded.load()
+        assert decoded.getpixel((0, 0)) == (9, 8, 7)
+    payloads = [valid, invalid] if multiple else [invalid]
+    request = _request({"one": SPEC, "two": SPEC}, {SPEC: valid})
+    request["images"] = [
+        {"specification": control_module._spec_to_wire(SPEC), "encoding": "png", "length": len(payload)}
+        for payload in payloads
+    ]
+    request["associations"]["two"]["image"] = len(payloads) - 1
+    with _raw(path) as connection:
+        connection.send_bytes(json.dumps(request).encode())
+        assert json.loads(connection.recv_bytes())["status"] == "ready"
+        for payload in payloads:
+            connection.send_bytes(payload)
+        connection.send_bytes(b'{"commit":true}')
+        assert json.loads(connection.recv_bytes())["status"] == "invalid"
+    _wait_until(lambda: not server._transient_slot.locked())
+    assert not server._staging_path.exists()
+    assert not admitted and not seen
+    assert coordinator.acknowledgements == acknowledgements
+    assert {key: state.hold_date for key, state in coordinator._states.items()} == holds
+    with Image.new("RGB", SPEC.requested_output_size, (9, 8, 7)) as image:
+        result = RuntimeControlClient(path).publish_transient(
+            "@all", {"one": SPEC, "two": SPEC}, {SPEC: image}, audiences={"one": "internal", "two": "internal"}
+        )
+    assert result.status is PublicationStatus.SUCCEEDED
+    assert seen == [("one", (9, 8, 7)), ("two", (9, 8, 7))]
+
+
+@pytest.mark.parametrize("bit_depth", [8, 16])
+def test_valid_rgb_png_preserves_decoded_pixels(runtime, monkeypatch, bit_depth):
+    path, coordinator, _, _, _, server = runtime
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    width, height = SPEC.requested_output_size
+    header = struct.pack(">IIBBBBB", width, height, bit_depth, 2, 0, 0, 0)
+    samples = bytes(
+        (x * 7 + y * 11 + channel * 37) % 256 for y in range(height) for x in range(width) for channel in range(3)
+    )
+    stride = width * 3
+    rows = []
+    for y in range(height):
+        row = samples[y * stride : (y + 1) * stride]
+        rows.append(b"\0" + (row if bit_depth == 8 else b"".join(bytes((sample, 123)) for sample in row)))
+    payload = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(b"".join(rows)))
+        + chunk(b"IEND", b"")
+    )
+    received = []
+    backend = coordinator._backends["publish"]
+    original = backend.publish
+
+    def capture(destination, image):
+        received.append(image.tobytes())
+        original(destination, image)
+
+    monkeypatch.setattr(backend, "publish", capture)
+    with _raw(path) as connection:
+        connection.send_bytes(json.dumps(_request({"one": SPEC, "two": SPEC}, {SPEC: payload})).encode())
+        assert json.loads(connection.recv_bytes())["status"] == "ready"
+        connection.send_bytes(payload)
+        connection.send_bytes(b'{"commit":true}')
+        status = json.loads(connection.recv_bytes())["status"]
+        if status == "accepted":
+            status = json.loads(connection.recv_bytes())["status"]
+        assert status == "succeeded"
+    _wait_until(lambda: not server._transient_slot.locked())
+    assert received == [samples, samples]
 
 
 @pytest.mark.parametrize("value", [None, 0, 1, "true", [], {}])
@@ -502,7 +618,7 @@ def test_variants_validate_sequentially_without_retained_decoded_images(runtime,
         assert json.loads(connection.recv_bytes())["status"] == "ready"
         for index, payload in enumerate(payloads.values()):
             connection.send_bytes(payload)
-            _wait_until(lambda: len(opened) >= 2 * (index + 1))
+            _wait_until(lambda: len(opened) >= 4 * (index + 1))
             assert opened[-1] == "closed"
         assert len(list(server._staging_path.glob("*.png"))) == 3
     _wait_until(lambda: not server._staging_path.exists())
