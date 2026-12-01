@@ -5,18 +5,18 @@ from datetime import time
 from pathlib import Path
 
 import pytest
-from PIL import ImageChops
+from PIL import Image, ImageChops
 
 import refrain.application as application
 import refrain.information_view as information_view
 import refrain.preparation as preparation
 from refrain.config import (
     ApplicationConfiguration,
+    DecorationLayerResource,
+    DecorationResource,
     DestinationPresentation,
     DisplayBackendConfiguration,
     DisplayOutputConfiguration,
-    DecorationLayerResource,
-    DecorationResource,
     FontResource,
     PreparedImageVariantKey,
     RevealSchedule,
@@ -271,13 +271,8 @@ def test_fallback_actual_preparation_honors_destination_qr_suppression(configura
 
 
 def test_fallback_actual_preparation_suppresses_qr_for_insufficient_geometry(configuration, monkeypatch, caplog):
-    specification = ResolvedOutputSpecification("4:3", (80, 60))
-    configuration = replace(
-        configuration,
-        presentation_insets=PresentationInsets(0, 0, 0, 0),
-        min_font_size=1,
-        max_font_size=1,
-    )
+    specification = ResolvedOutputSpecification("16:10", (624, 390))
+    configuration = replace(configuration, presentation_insets=PresentationInsets(0, 0, 0, 0))
     key = PreparedImageVariantKey(specification, DestinationPresentation(), "configured payload")
     monkeypatch.setattr(
         preparation,
@@ -291,7 +286,7 @@ def test_fallback_actual_preparation_suppresses_qr_for_insufficient_geometry(con
         qr_declarations_by_variant={key: {"payload": "configured payload", "visibility": ["external"]}},
     )
     try:
-        assert images[key][0].size == (80, 60)
+        assert images[key][0].size == (624, 390)
         assert "complete 41-module QR footprint" in caplog.text
     finally:
         for stages in images.values():
@@ -359,9 +354,7 @@ def test_fallback_actual_preparation_selects_conditional_artwork_from_qr_availab
     )
     specification = ResolvedOutputSpecification("16:10", (800, 500))
     qr_key = PreparedImageVariantKey(specification, DestinationPresentation(), "configured payload")
-    no_qr_key = PreparedImageVariantKey(
-        specification, DestinationPresentation(qr_enabled=False)
-    )
+    no_qr_key = PreparedImageVariantKey(specification, DestinationPresentation(qr_enabled=False))
     declarations = {
         qr_key: {"payload": "configured payload", "visibility": ["external"]},
         no_qr_key: None,
@@ -390,9 +383,7 @@ def test_fallback_actual_preparation_selects_conditional_artwork_from_qr_availab
                 image.close()
 
 
-def test_fallback_actual_preparation_reevaluates_qr_after_decoration_recovery(
-    configuration, tmp_path, monkeypatch
-):
+def test_fallback_actual_preparation_reevaluates_qr_after_decoration_recovery(configuration, tmp_path, monkeypatch):
     broken_layer = tmp_path / "broken-no-qr.png"
     broken_layer.write_bytes(b"not an image")
     decoration = DecorationResource(
@@ -412,17 +403,23 @@ def test_fallback_actual_preparation_reevaluates_qr_after_decoration_recovery(
     eligibility = []
     qr_payloads = []
     eligible_layers = preparation._eligible_decoration_layers
+    resolve_placement = preparation.resolve_qr_placement
     render_qr = preparation.render_qr_code
 
     def capture_layers(selected, qr_available):
         eligibility.append((None if selected is None else selected.identifier, qr_available))
         return eligible_layers(selected, qr_available)
 
+    def capture_placement(specification, positioning=None):
+        eligibility.append(("placement", positioning))
+        return resolve_placement(specification, positioning)
+
     def capture_qr(parameters, canvas_size, placement):
         qr_payloads.append(parameters.url)
         return render_qr(parameters, canvas_size, placement)
 
     monkeypatch.setattr(preparation, "_eligible_decoration_layers", capture_layers)
+    monkeypatch.setattr(preparation, "resolve_qr_placement", capture_placement)
     monkeypatch.setattr(preparation, "render_qr_code", capture_qr)
     images = information_view.prepare_no_eligible_fallback(
         configuration,
@@ -430,7 +427,7 @@ def test_fallback_actual_preparation_reevaluates_qr_after_decoration_recovery(
         qr_declarations_by_variant={key: {"payload": "configured payload", "visibility": ["external"]}},
     )
     try:
-        assert eligibility == [("not-qr-ready", False), (None, True)]
+        assert eligibility == [("not-qr-ready", False), ("placement", None)]
         assert qr_payloads == ["configured payload"]
     finally:
         for stages in images.values():

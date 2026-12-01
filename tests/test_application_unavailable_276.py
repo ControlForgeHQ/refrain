@@ -592,6 +592,195 @@ def test_fallback_publishes_audience_qr_variants_as_transient_filesystem_dataset
             image.close()
 
 
+def _configure_publish_qr_destinations(workspace: Workspace, payloads: dict[str, str]) -> None:
+    config = yaml.safe_load(workspace.config.read_text(encoding="utf-8"))
+    config["destinations"] = [
+        {
+            "id": identifier,
+            "type": "publish",
+            "audience": identifier,
+            "aspect_ratio": "16:10",
+            "resolution": [800, 500],
+        }
+        for identifier in payloads
+    ]
+    config["presentation"]["qr"] = payloads
+    workspace.config.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+
+
+def _snapshot_files(directory: Path) -> dict[Path, bytes]:
+    if not directory.exists():
+        return {}
+    return {path.relative_to(directory): path.read_bytes() for path in directory.rglob("*") if path.is_file()}
+
+
+def test_fallback_recovers_only_failed_same_geometry_qr_variant_without_mutating_committed_artifacts(
+    workspace: Workspace, tmp_path: Path, monkeypatch
+) -> None:
+    ordinary(workspace, "Committed quotation.")
+    _configure_publish_qr_destinations(
+        workspace,
+        {"external": "external committed payload", "internal": "internal committed payload"},
+    )
+    store = PublicationStore(
+        tmp_path / "publications",
+        protected_paths=(workspace.config, workspace.content, workspace.state.parent, workspace.artifacts),
+    )
+    committed, _ = workspace.run(
+        at(9, 8),
+        backend_factory=lambda _configuration: publication_backend.FilesystemPublicationDisplayBackend(store),
+    )
+    assert committed.snapshot.display_date.day == 9
+    previous_datasets = {identifier: store.read_current(identifier) for identifier in ("external", "internal")}
+    assert all(dataset.metadata["publication"]["type"] == "scheduled" for dataset in previous_datasets.values())
+    original_state_files = _snapshot_files(workspace.state.parent)
+    original_artifacts = _snapshot_files(workspace.artifacts)
+    assert (workspace.state.parent / "publication.json").is_file()
+    assert original_artifacts
+
+    for path in workspace.content.iterdir():
+        path.unlink()
+    workspace.entry("special", 'eligibility:\n  - month: 3\n    day: 11\nquotations:\n  - "Tomorrow"\n')
+
+    clock = RuntimeClock(at(10, 8))
+    failed_payload = "internal committed payload"
+    attempts: dict[str, int] = {}
+    rendered = {}
+    canonical_calls = []
+    first_external_dataset = None
+    render = preparation._prepare_daily_images_for_specification
+    resolve = preparation.resolve_canonical_presentation
+
+    def resolve_canonical(*args, **kwargs):
+        canonical_calls.append(1)
+        return resolve(*args, **kwargs)
+
+    def render_variant(snapshot, stages, config, specification, choices, overrides, key, **kwargs):
+        if isinstance(snapshot, preparation._UncommittedLiteraryContent):
+            payload = getattr(key, "qr_payload", None)
+            attempts[payload] = attempts.get(payload, 0) + 1
+            if payload == failed_payload and attempts[payload] == 1:
+                raise preparation.DailyImagePreparationError("temporary fallback variant failure")
+            images = render(snapshot, stages, config, specification, choices, overrides, key, **kwargs)
+            rendered[payload] = images[0].copy()
+            return images
+        return render(snapshot, stages, config, specification, choices, overrides, key, **kwargs)
+
+    monkeypatch.setattr(preparation, "resolve_canonical_presentation", resolve_canonical)
+    monkeypatch.setattr(preparation, "_prepare_daily_images_for_specification", render_variant)
+    waits = 0
+
+    def wait(deadline, shutdown, **kwargs):
+        nonlocal first_external_dataset, waits
+        waits += 1
+        assert _snapshot_files(workspace.state.parent) == original_state_files
+        assert _snapshot_files(workspace.artifacts) == original_artifacts
+        if waits == 1:
+            assert attempts == {
+                "external committed payload": 1,
+                failed_payload: 1,
+            }
+            external = store.read_current("external")
+            internal = store.read_current("internal")
+            first_external_dataset = external
+            assert external.metadata["publication"]["type"] == "transient"
+            assert internal.metadata == previous_datasets["internal"].metadata
+            assert internal.image == previous_datasets["internal"].image
+            with Image.open(io.BytesIO(external.image)) as delivered:
+                with ImageChops.difference(delivered, rendered["external committed payload"]) as difference:
+                    assert difference.getbbox() is None
+            clock.elapsed += 1
+            clock.now += timedelta(seconds=1)
+        else:
+            assert waits == 2
+            assert attempts == {
+                "external committed payload": 1,
+                failed_payload: 2,
+            }
+            for identifier, payload in (
+                ("external", "external committed payload"),
+                ("internal", failed_payload),
+            ):
+                dataset = store.read_current(identifier)
+                assert dataset.metadata["publication"]["type"] == "transient"
+                assert dataset.metadata["publication"]["destination_id"] == identifier
+                with Image.open(io.BytesIO(dataset.image)) as delivered:
+                    with ImageChops.difference(delivered, rendered[payload]) as difference:
+                        assert difference.getbbox() is None
+            assert first_external_dataset is not None
+            external = store.read_current("external")
+            assert external.metadata == first_external_dataset.metadata
+            assert external.image == first_external_dataset.image
+            shutdown.set()
+        return shutdown.is_set()
+
+    run_continuously(
+        workspace,
+        clock,
+        monkeypatch,
+        backend_factory=lambda _configuration: publication_backend.FilesystemPublicationDisplayBackend(store),
+        scheduling_wait=wait,
+        await_publication_before_scheduling=True,
+    )
+
+    try:
+        assert workspace.load().snapshot.display_date.day == 9
+        assert canonical_calls == [1]
+        assert waits == 2
+        assert _snapshot_files(workspace.state.parent) == original_state_files
+        assert _snapshot_files(workspace.artifacts) == original_artifacts
+    finally:
+        for image in rendered.values():
+            image.close()
+
+
+def test_fallback_shares_actual_raster_for_identical_effective_qr_requirements(
+    workspace: Workspace, monkeypatch
+) -> None:
+    workspace.entry("special", 'eligibility:\n  - month: 4\nquotations:\n  - "Later"\n')
+    _configure_publish_qr_destinations(
+        workspace,
+        {"external": "shared payload", "internal": "shared payload"},
+    )
+    prepared = {}
+    render = preparation._prepare_daily_images_for_specification
+
+    def capture_variant(snapshot, stages, config, specification, choices, overrides, key, **kwargs):
+        images = render(snapshot, stages, config, specification, choices, overrides, key, **kwargs)
+        if isinstance(snapshot, preparation._UncommittedLiteraryContent):
+            prepared[getattr(key, "qr_payload", None)] = images[0].copy()
+        return images
+
+    class Backend:
+        def __init__(self):
+            self.received = {}
+            self.received_references = {}
+
+        def publish(self, destination, image):
+            self.received[destination.identifier] = image.copy()
+            self.received_references[destination.identifier] = image
+
+        def close(self):
+            pass
+
+    backend = Backend()
+    monkeypatch.setattr(preparation, "_prepare_daily_images_for_specification", capture_variant)
+    result, _ = workspace.run(at(10, 8), backend_factory=lambda _configuration: backend)
+
+    try:
+        assert result is None
+        assert set(prepared) == {"shared payload"}
+        assert set(backend.received) == {"external", "internal"}
+        assert backend.received_references["external"] is backend.received_references["internal"]
+        with ImageChops.difference(backend.received["external"], prepared["shared payload"]) as difference:
+            assert difference.getbbox() is None
+    finally:
+        for image in prepared.values():
+            image.close()
+        for image in backend.received.values():
+            image.close()
+
+
 def test_missing_fallback_variant_does_not_block_external_transient(workspace: Workspace) -> None:
     workspace.config.write_text(
         workspace.config.read_text().replace(
