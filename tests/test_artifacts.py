@@ -745,7 +745,14 @@ def test_undeletable_unfinished_payload_blocks_retries_until_access_is_restored(
         assert image.tobytes() == images[0].tobytes()
 
 
-def test_interrupted_final_directory_removal_still_blocks_new_payloads(store, snapshot, images, monkeypatch) -> None:
+@pytest.mark.parametrize("invalid_manifest", [False, True])
+def test_interrupted_final_directory_removal_still_blocks_new_payloads(
+    store, snapshot, images, monkeypatch, invalid_manifest
+) -> None:
+    if invalid_manifest:
+        previous = _store_one(store, 1, snapshot, images)
+        active = _variant(previous).stage_paths[0].parent.parent
+        (active.parent / "manifest.json").write_text("invalid", encoding="utf-8")
     original_open, original_rmdir = Path.open, Path.rmdir
     failed_paths = []
 
@@ -770,10 +777,14 @@ def test_interrupted_final_directory_removal_still_blocks_new_payloads(store, sn
         for _ in range(3):
             with pytest.raises(ArtifactWriteError, match="controlled directory removal failure"):
                 _store_one(ArtifactStore(store.root), 1, snapshot, images)
-            assert list(unfinished.parent.glob("images-*")) == [unfinished]
+            assert set(unfinished.parent.glob("images-*")) == (
+                {unfinished, active} if invalid_manifest else {unfinished}
+            )
         assert len(failed_paths) == 1
     _store_one(store, 1, snapshot, images)
     assert not unfinished.exists()
+    if invalid_manifest:
+        assert active.is_dir()
 
 
 def test_unfinished_payload_with_uncertain_manifest_is_not_removed(store, snapshot, images) -> None:
@@ -860,6 +871,46 @@ def test_cleanup_removes_marked_orphan_without_requiring_regeneration(store, sna
     store.cleanup(1)
     assert not unfinished.exists()
     assert _load_one(store, 1, snapshot) == previous
+
+
+def test_cleanup_continues_other_revisions_after_marked_orphan_removal_failure(store, snapshot, images, monkeypatch):
+    old = _store_one(store, 1, snapshot, images)
+    current = _store_one(store, 2, snapshot, images)
+    active = _variant(current).stage_paths[0].parent.parent
+    original_open, original_rmtree, original_iterdir = Path.open, shutil.rmtree, Path.iterdir
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if (
+            path.name == "stage-0.png"
+            and path.parent.parent.name.startswith("images-")
+            and path.parent.parent != active
+        ):
+            failed_paths.append(path)
+            raise OSError(errno.ENAMETOOLONG, "controlled final-path failure", str(path))
+        return original_open(path, *args, **kwargs)
+
+    def fail_removal(path, *args, **kwargs):
+        if Path(path).name.startswith("variant-") and Path(path).parent.name.startswith("images-"):
+            raise PermissionError(errno.EACCES, "controlled removal failure", str(path))
+        return original_rmtree(path, *args, **kwargs)
+
+    def ordered_root(path):
+        entries = original_iterdir(path)
+        return iter(sorted(entries, reverse=True)) if path == store.root else entries
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        patch.setattr(shutil, "rmtree", fail_removal)
+        patch.setattr(Path, "iterdir", ordered_root)
+        with pytest.raises(ArtifactAccessError):
+            _store_one(store, 2, snapshot, images)
+        unfinished = failed_paths[0].parent.parent
+        with pytest.raises(ArtifactCleanupError, match="controlled removal failure"):
+            store.cleanup(2)
+        assert unfinished.is_dir()
+        assert not old.directory.exists()
+        assert _load_one(store, 2, snapshot) == current
 
 
 def test_unfinished_payload_containing_link_is_not_removed(store, snapshot, images, tmp_path) -> None:

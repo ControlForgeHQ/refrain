@@ -1180,6 +1180,7 @@ class PreparedImageArtifactStore:
                         self.root, current_revision, presentation, specification, checkpoint, declaration
                     ).name
                 )
+        cleanup_errors: list[OSError] = []
         try:
             self._check_root()
             if not self.root.exists():
@@ -1207,7 +1208,10 @@ class PreparedImageArtifactStore:
                                 shutil.rmtree(collection)
                                 _sync_directory(path)
                             continue
-                        _cleanup_obsolete_payloads(collection, current_revision)
+                        try:
+                            _cleanup_obsolete_payloads(collection, current_revision)
+                        except OSError as error:
+                            cleanup_errors.append(error)
                     if active_group_names is not None and path.name not in active_group_names:
                         active_payload = _manifest_payload(path, current_revision)
                         if active_payload is not None:
@@ -1215,13 +1219,18 @@ class PreparedImageArtifactStore:
                             (path / "manifest.json").unlink()
                             _sync_directory(path)
                     else:
-                        _cleanup_obsolete_payloads(path, current_revision)
+                        try:
+                            _cleanup_obsolete_payloads(path, current_revision)
+                        except OSError as error:
+                            cleanup_errors.append(error)
                     continue
                 if _is_link(path) or not path.is_dir():
                     continue
                 if _owned_tree(path, payload=bool(temporary)):
                     shutil.rmtree(path)
                     _sync_directory(self.root)
+            if cleanup_errors:
+                raise cleanup_errors[0]
         except (OSError, ValueError) as error:
             raise ArtifactCleanupError(f"cannot clean prepared images under {self.root}: {error}") from error
 
@@ -1248,20 +1257,26 @@ def _cleanup_obsolete_payloads(directory: Path, revision: int) -> None:
     active_payload = _manifest_payload(directory, revision)
     if active_payload is None:
         return
+    errors = []
     for candidate in directory.iterdir():
-        if (
-            candidate.name == active_payload
-            or not _PAYLOAD.fullmatch(candidate.name)
-            or _is_link(candidate)
-            or not candidate.is_dir()
-            or not _owned_tree(candidate, payload=True)
-        ):
-            continue
-        if any(child.name == "manifest.json" for child in candidate.iterdir()):
-            _remove_unfinished_payload(candidate)
-        else:
-            shutil.rmtree(candidate)
-        _sync_directory(directory)
+        try:
+            if (
+                candidate.name == active_payload
+                or not _PAYLOAD.fullmatch(candidate.name)
+                or _is_link(candidate)
+                or not candidate.is_dir()
+                or not _owned_tree(candidate, payload=True)
+            ):
+                continue
+            if any(child.name == "manifest.json" for child in candidate.iterdir()):
+                _remove_unfinished_payload(candidate)
+            else:
+                shutil.rmtree(candidate)
+            _sync_directory(directory)
+        except OSError as error:
+            errors.append(error)
+    if errors:
+        raise errors[0]
 
 
 def _remove_unfinished_payload(payload: Path) -> None:
@@ -1297,7 +1312,8 @@ def _reconcile_unfinished_payloads(directory: Path, revision: int) -> None:
         if (
             manifest_present
             and active_payload is None
-            and not (marked and _unfinished_manifest_matches(candidate, revision))
+            and marked
+            and not _unfinished_manifest_matches(candidate, revision)
         ):
             raise OSError(f"cannot reconcile unfinished prepared-image payload {candidate}: manifest is uncertain")
         try:
