@@ -75,6 +75,64 @@ def test_loads_multiple_files_and_nested_directories(tmp_path: Path, caplog) -> 
     assert not [record for record in caplog.records if record.levelno >= logging.INFO]
 
 
+@pytest.mark.parametrize("field", ["quotations", "source", "attribution"])
+@pytest.mark.parametrize("escape", [r"\uD800", r"\uDFFF"])
+def test_invalid_escaped_literary_unicode_excludes_only_affected_entry(
+    tmp_path: Path, caplog, field: str, escape: str
+) -> None:
+    write_entry(
+        tmp_path / "valid.yaml",
+        entry_data(id="valid", quotations=["  Café — 日本語\n\n𝄞  "], source="  source  ", attribution="作者"),
+    )
+    value = f'["bad {escape}"]' if field == "quotations" else f'"bad {escape}"'
+    other = "" if field == "quotations" else 'quotations: ["valid"]\n'
+    (tmp_path / "invalid.yaml").write_text(f"id: invalid\n{other}{field}: {value}\n", encoding="utf-8")
+
+    entries = load_content_library(tmp_path)
+
+    assert [entry.id for entry in entries] == ["valid"]
+    assert entries[0].quotations[0].text == "  Café — 日本語\n\n𝄞  "
+    assert entries[0].source == "  source  "
+    assert entries[0].attribution == "作者"
+    assert "invalid.yaml" in caplog.text
+    assert f"{field}[0]" in caplog.text if field == "quotations" else f": {field}:" in caplog.text
+    assert "UTF-8" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_discovery_rejects_redirected_root(tmp_path: Path, kind: str, symlink_or_skip, junction_or_skip) -> None:
+    outside = tmp_path / "outside"
+    write_entry(outside / "hidden.yaml", entry_data(id="hidden"))
+    root = tmp_path / "redirected"
+    if kind == "junction":
+        junction_or_skip(root, outside)
+    else:
+        symlink_or_skip(root, outside, directory=True)
+
+    diagnostics = diagnostics_for(root)
+
+    assert str(root) in diagnostics[0]
+    assert "redirection" in diagnostics[0]
+
+
+def test_discovery_rejects_reparse_root_before_enumeration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_entry(tmp_path / "hidden.yaml", entry_data(id="hidden"))
+    original_lstat = Path.lstat
+
+    def reparse_lstat(path: Path):
+        status = original_lstat(path)
+        if path == tmp_path:
+            return SimpleNamespace(st_mode=status.st_mode, st_file_attributes=0x400)
+        return status
+
+    def unexpected_walk(*args, **kwargs):
+        pytest.fail("redirected content root was traversed")
+
+    monkeypatch.setattr(Path, "lstat", reparse_lstat)
+    monkeypatch.setattr(content_module.os, "walk", unexpected_walk)
+    assert "redirection" in diagnostics_for(tmp_path)[0]
+
+
 def test_actions_default_to_empty_and_preserve_order_duplicates_and_opaque_payloads(tmp_path: Path, caplog) -> None:
     payloads = (
         "",
