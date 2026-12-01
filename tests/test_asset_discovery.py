@@ -1152,6 +1152,22 @@ def _write_discovery_package(directory: Path, category: str, identifier: str) ->
 
 
 @pytest.mark.parametrize("category", ["fonts", "backgrounds", "decorations"])
+def test_deeply_nested_manifest_is_excluded_independently(tmp_path: Path, caplog, category: str) -> None:
+    config_path = _write_config(tmp_path / "config.yaml")
+    root = tmp_path / "assets" / category
+    _write_discovery_package(root / "ordinary", category, "ordinary-resource")
+    manifest = _write_discovery_package(root / "deep", category, "deep-resource")
+    manifest.write_text("deep: " + "[" * 2000 + "0" + "]" * 2000, encoding="utf-8")
+
+    registry = getattr(load_application_config(config_path), category)
+
+    assert "ordinary-resource" in registry
+    assert "deep-resource" not in registry
+    assert str(manifest) in caplog.text
+    assert "deeply nested" in caplog.text
+
+
+@pytest.mark.parametrize("category", ["fonts", "backgrounds", "decorations"])
 @pytest.mark.parametrize("blocked_part", ["category", "directory", "manifest"])
 def test_resource_inspection_failure_is_reported_and_isolated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog, category: str, blocked_part: str
