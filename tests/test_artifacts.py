@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import errno
 import gc
 import hashlib
 import json
 import os
+import shutil
 import weakref
 from datetime import date
 from pathlib import Path
@@ -645,6 +647,397 @@ def test_replacement_and_validation_release_images(store, snapshot, images, monk
     assert all(reference() is None for reference in references)
     with previous.load_stage(_SPECIFICATION, 0) as image:
         assert image.tobytes() == images[0].tobytes()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_final_path_access_failure_preserves_manifest_and_does_not_accumulate(
+    store, snapshot, images, monkeypatch, existing
+) -> None:
+    previous = _store_one(store, 1, snapshot, images) if existing else None
+    group = artifacts._group_directory(
+        store.root, 1, DestinationPresentation(), _SPECIFICATION, _checkpoint(1, _committed(snapshot)), None
+    )
+    manifest = (group / "manifest.json").read_bytes() if existing else None
+    original_open = Path.open
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if path.name == "stage-0.png" and path.parent.parent.name.startswith("images-"):
+            failed_paths.append(path)
+            raise OSError(errno.ENAMETOOLONG, "controlled final-path access failure", str(path))
+        return original_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        for _ in range(3):
+            with pytest.raises(ArtifactAccessError) as failure:
+                _store_one(store, 1, snapshot, images)
+            assert str(failed_paths[-1]) in str(failure.value)
+            assert "cannot access prepared stage" in str(failure.value)
+            assert {path.name for path in group.glob("images-*")} == (
+                {_variant(previous).stage_paths[0].parent.parent.name} if existing else set()
+            )
+            if existing:
+                assert (group / "manifest.json").read_bytes() == manifest
+            else:
+                assert not (group / "manifest.json").exists()
+    assert len(failed_paths) == 3
+    recovered = _store_one(store, 1, snapshot, images)
+    with recovered.load_stage(_SPECIFICATION, 0) as image:
+        assert image.tobytes() == images[0].tobytes()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_undeletable_unfinished_payload_blocks_retries_until_access_is_restored(
+    store, snapshot, images, monkeypatch, existing
+) -> None:
+    previous = _store_one(store, 1, snapshot, images) if existing else None
+    active = _variant(previous).stage_paths[0].parent.parent if existing else None
+    group = artifacts._group_directory(
+        store.root, 1, DestinationPresentation(), _SPECIFICATION, _checkpoint(1, _committed(snapshot)), None
+    )
+    manifest = (group / "manifest.json").read_bytes() if existing else None
+    original_open, original_rmtree = Path.open, shutil.rmtree
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if (
+            path.name == "stage-0.png"
+            and path.parent.parent.name.startswith("images-")
+            and path.parent.parent != active
+        ):
+            failed_paths.append(path)
+            error = FileNotFoundError(errno.ENOENT, "controlled Windows path failure", str(path))
+            error.winerror = 3
+            raise error
+        return original_open(path, *args, **kwargs)
+
+    def fail_removal(path, *args, **kwargs):
+        path = Path(path)
+        if path.name.startswith("variant-") and path.parent.name.startswith("images-"):
+            raise PermissionError(errno.EACCES, "controlled removal failure", str(path))
+        return original_rmtree(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        patch.setattr(shutil, "rmtree", fail_removal)
+        with pytest.raises(ArtifactAccessError, match="cannot access prepared stage") as failure:
+            _store_one(store, 1, snapshot, images)
+        assert str(failed_paths[0]) in str(failure.value)
+        unfinished = failed_paths[0].parent.parent
+        assert (unfinished / "manifest.json").is_file()
+        retained = {path.relative_to(group) for path in group.rglob("*")}
+        for _ in range(3):
+            restarted_store = ArtifactStore(store.root)
+            with pytest.raises(ArtifactWriteError, match="cannot remove unfinished prepared-image payload") as failure:
+                _store_one(restarted_store, 1, snapshot, images)
+            assert str(unfinished) in str(failure.value)
+            assert "controlled removal failure" in str(failure.value)
+            assert {path.relative_to(group) for path in group.rglob("*")} == retained
+            if existing:
+                assert (group / "manifest.json").read_bytes() == manifest
+                with previous.load_stage(_SPECIFICATION, 0) as image:
+                    assert image.tobytes() == images[0].tobytes()
+        assert len(failed_paths) == 1
+    recovered = _store_one(ArtifactStore(store.root), 1, snapshot, images)
+    assert not unfinished.exists()
+    with recovered.load_stage(_SPECIFICATION, 0) as image:
+        assert image.tobytes() == images[0].tobytes()
+
+
+@pytest.mark.parametrize("invalid_manifest", [False, True])
+def test_interrupted_final_directory_removal_still_blocks_new_payloads(
+    store, snapshot, images, monkeypatch, invalid_manifest
+) -> None:
+    if invalid_manifest:
+        previous = _store_one(store, 1, snapshot, images)
+        active = _variant(previous).stage_paths[0].parent.parent
+        (active.parent / "manifest.json").write_text("invalid", encoding="utf-8")
+    original_open, original_rmdir = Path.open, Path.rmdir
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if path.name == "stage-0.png" and path.parent.parent.name.startswith("images-"):
+            failed_paths.append(path)
+            raise OSError(errno.ENAMETOOLONG, "controlled final-path failure", str(path))
+        return original_open(path, *args, **kwargs)
+
+    def fail_rmdir(path):
+        if path.name.startswith("images-"):
+            raise PermissionError(errno.EACCES, "controlled directory removal failure", str(path))
+        return original_rmdir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        patch.setattr(Path, "rmdir", fail_rmdir)
+        with pytest.raises(ArtifactAccessError):
+            _store_one(store, 1, snapshot, images)
+        unfinished = failed_paths[0].parent.parent
+        assert list(unfinished.iterdir()) == []
+        for _ in range(3):
+            with pytest.raises(ArtifactWriteError, match="controlled directory removal failure"):
+                _store_one(ArtifactStore(store.root), 1, snapshot, images)
+            assert set(unfinished.parent.glob("images-*")) == (
+                {unfinished, active} if invalid_manifest else {unfinished}
+            )
+        assert len(failed_paths) == 1
+    _store_one(store, 1, snapshot, images)
+    assert not unfinished.exists()
+    if invalid_manifest:
+        assert active.is_dir()
+
+
+def test_unfinished_payload_with_uncertain_manifest_is_not_removed(store, snapshot, images) -> None:
+    previous = _store_one(store, 1, snapshot, images)
+    active = _variant(previous).stage_paths[0].parent.parent
+    group = active.parent
+    unfinished = group / ("images-" + "a" * 32)
+    shutil.copytree(active, unfinished)
+    (unfinished / "manifest.json").write_bytes((group / "manifest.json").read_bytes())
+    (group / "manifest.json").write_text("invalid", encoding="utf-8")
+    retained = {path.relative_to(group) for path in group.rglob("*")}
+
+    with pytest.raises(ArtifactWriteError, match="manifest is uncertain"):
+        _store_one(store, 1, snapshot, images)
+    assert {path.relative_to(group) for path in group.rglob("*")} == retained
+    assert active.is_dir()
+    assert unfinished.is_dir()
+
+
+def test_unfinished_payload_can_recover_when_previous_manifest_is_invalid(store, snapshot, images, monkeypatch) -> None:
+    previous = _store_one(store, 1, snapshot, images)
+    active = _variant(previous).stage_paths[0].parent.parent
+    (active.parent / "manifest.json").write_text("invalid", encoding="utf-8")
+    original_open, original_rmtree = Path.open, shutil.rmtree
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if path.name == "stage-0.png" and path.parent.parent.name.startswith("images-"):
+            failed_paths.append(path)
+            raise OSError(errno.ENAMETOOLONG, "controlled final-path failure", str(path))
+        return original_open(path, *args, **kwargs)
+
+    def fail_removal(path, *args, **kwargs):
+        if Path(path).name.startswith("variant-") and Path(path).parent.name.startswith("images-"):
+            raise PermissionError(errno.EACCES, "controlled removal failure", str(path))
+        return original_rmtree(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        patch.setattr(shutil, "rmtree", fail_removal)
+        with pytest.raises(ArtifactAccessError):
+            _store_one(store, 1, snapshot, images)
+        unfinished = failed_paths[0].parent.parent
+        for _ in range(3):
+            with pytest.raises(ArtifactWriteError, match="controlled removal failure"):
+                _store_one(ArtifactStore(store.root), 1, snapshot, images)
+            assert unfinished.is_dir()
+            assert active.is_dir()
+    recovered = _store_one(store, 1, snapshot, images)
+    assert not unfinished.exists()
+    assert active.is_dir()
+    with recovered.load_stage(_SPECIFICATION, 0) as image:
+        assert image.tobytes() == images[0].tobytes()
+
+
+def test_cleanup_removes_marked_orphan_without_requiring_regeneration(store, snapshot, images, monkeypatch) -> None:
+    previous = _store_one(store, 1, snapshot, images)
+    active = _variant(previous).stage_paths[0].parent.parent
+    original_open, original_rmtree = Path.open, shutil.rmtree
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if (
+            path.name == "stage-0.png"
+            and path.parent.parent.name.startswith("images-")
+            and path.parent.parent != active
+        ):
+            failed_paths.append(path)
+            raise OSError(errno.ENAMETOOLONG, "controlled final-path failure", str(path))
+        return original_open(path, *args, **kwargs)
+
+    def fail_removal(path, *args, **kwargs):
+        if Path(path).name.startswith("variant-") and Path(path).parent.name.startswith("images-"):
+            raise PermissionError(errno.EACCES, "controlled removal failure", str(path))
+        return original_rmtree(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        patch.setattr(shutil, "rmtree", fail_removal)
+        with pytest.raises(ArtifactAccessError):
+            _store_one(store, 1, snapshot, images)
+    unfinished = failed_paths[0].parent.parent
+    assert unfinished.is_dir()
+    store.cleanup(1)
+    assert not unfinished.exists()
+    assert _load_one(store, 1, snapshot) == previous
+
+
+def test_cleanup_continues_other_revisions_after_marked_orphan_removal_failure(store, snapshot, images, monkeypatch):
+    old = _store_one(store, 1, snapshot, images)
+    current = _store_one(store, 2, snapshot, images)
+    active = _variant(current).stage_paths[0].parent.parent
+    original_open, original_rmtree, original_iterdir = Path.open, shutil.rmtree, Path.iterdir
+    failed_paths = []
+
+    def fail_final_stage(path, *args, **kwargs):
+        if (
+            path.name == "stage-0.png"
+            and path.parent.parent.name.startswith("images-")
+            and path.parent.parent != active
+        ):
+            failed_paths.append(path)
+            raise OSError(errno.ENAMETOOLONG, "controlled final-path failure", str(path))
+        return original_open(path, *args, **kwargs)
+
+    def fail_removal(path, *args, **kwargs):
+        if Path(path).name.startswith("variant-") and Path(path).parent.name.startswith("images-"):
+            raise PermissionError(errno.EACCES, "controlled removal failure", str(path))
+        return original_rmtree(path, *args, **kwargs)
+
+    def ordered_root(path):
+        entries = original_iterdir(path)
+        return iter(sorted(entries, reverse=True)) if path == store.root else entries
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", fail_final_stage)
+        patch.setattr(shutil, "rmtree", fail_removal)
+        patch.setattr(Path, "iterdir", ordered_root)
+        with pytest.raises(ArtifactAccessError):
+            _store_one(store, 2, snapshot, images)
+        unfinished = failed_paths[0].parent.parent
+        with pytest.raises(ArtifactCleanupError, match="controlled removal failure"):
+            store.cleanup(2)
+        assert unfinished.is_dir()
+        assert not old.directory.exists()
+        assert _load_one(store, 2, snapshot) == current
+
+
+def test_unfinished_payload_containing_link_is_not_removed(store, snapshot, images, tmp_path) -> None:
+    previous = _store_one(store, 1, snapshot, images)
+    active = _variant(previous).stage_paths[0].parent.parent
+    unfinished = active.parent / ("images-" + "a" * 32)
+    unfinished.mkdir()
+    (unfinished / "manifest.json").write_bytes((active.parent / "manifest.json").read_bytes())
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "keep").write_text("keep", encoding="utf-8")
+    try:
+        (unfinished / "variant-4-3-32x24").symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks are unavailable")
+
+    with pytest.raises(ArtifactWriteError, match="cannot safely remove unfinished"):
+        _store_one(store, 1, snapshot, images)
+    assert (target / "keep").read_text(encoding="utf-8") == "keep"
+    assert unfinished.is_dir()
+    assert _load_one(store, 1, snapshot) == previous
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("replace_before_error", [False, True])
+def test_ambiguous_manifest_replacement_reconciles_only_unreferenced_payloads(
+    store, snapshot, images, monkeypatch, existing, replace_before_error
+) -> None:
+    previous = _store_one(store, 1, snapshot, images) if existing else None
+    group = artifacts._group_directory(
+        store.root, 1, DestinationPresentation(), _SPECIFICATION, _checkpoint(1, _committed(snapshot)), None
+    )
+    original_replace = artifacts.os.replace
+
+    def interrupt_manifest(source, target):
+        if Path(target).name == "manifest.json":
+            if replace_before_error:
+                original_replace(source, target)
+            raise OSError("controlled ambiguous manifest replacement")
+        original_replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts.os, "replace", interrupt_manifest)
+        for _ in range(3):
+            with pytest.raises(ArtifactWriteError, match="controlled ambiguous manifest replacement") as failure:
+                _store_one(store, 1, snapshot, images)
+            assert failure.value.published is replace_before_error
+            assert ("complete set published" in str(failure.value)) is replace_before_error
+            payloads = list(group.glob("images-*"))
+            if replace_before_error:
+                current = _load_one(store, 1, snapshot)
+                assert _variant(current).stage_paths[0].parent.parent in payloads
+                store.cleanup(1)
+                assert list(group.glob("images-*")) == [_variant(current).stage_paths[0].parent.parent]
+            elif existing:
+                assert payloads == [_variant(previous).stage_paths[0].parent.parent]
+                assert _load_one(store, 1, snapshot) == previous
+            else:
+                assert not payloads
+                assert not (group / "manifest.json").exists()
+
+
+def test_ambiguous_manifest_replacement_with_windows_path_error_preserves_payload(
+    store, snapshot, images, monkeypatch
+) -> None:
+    original_replace, original_lstat = artifacts.os.replace, Path.lstat
+    replacement_started = False
+
+    def interrupt_manifest(source, target):
+        nonlocal replacement_started
+        original_replace(source, target)
+        if Path(target).name == "manifest.json":
+            replacement_started = True
+            raise OSError("controlled ambiguous replacement")
+
+    def inaccessible_manifest(path, *args, **kwargs):
+        if replacement_started and path.name == "manifest.json" and path.parent.name.startswith("group-"):
+            error = FileNotFoundError(errno.ENOENT, "controlled Windows path failure", str(path))
+            error.winerror = 3
+            raise error
+        return original_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts.os, "replace", interrupt_manifest)
+        patch.setattr(Path, "lstat", inaccessible_manifest)
+        with pytest.raises(ArtifactWriteError, match="manifest replacement outcome unconfirmed") as failure:
+            _store_one(store, 1, snapshot, images)
+        assert not failure.value.published
+    current = _load_one(store, 1, snapshot)
+    with current.load_stage(_SPECIFICATION, 0) as image:
+        assert image.tobytes() == images[0].tobytes()
+
+
+@pytest.mark.parametrize("winerror", [3, 206])
+def test_windows_path_access_error_is_not_a_missing_stage(store, snapshot, images, monkeypatch, winerror) -> None:
+    result = _store_one(store, 1, snapshot, images)
+    path = _variant(result).stage_paths[0]
+    original_open = Path.open
+
+    def fail_with_windows_error(candidate, *args, **kwargs):
+        if candidate == path:
+            error = FileNotFoundError(errno.ENOENT, "controlled Windows path failure", str(candidate))
+            error.winerror = winerror
+            raise error
+        return original_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_with_windows_error)
+    with pytest.raises(ArtifactAccessError) as failure:
+        store.load_groups(
+            1,
+            snapshot,
+            (_SPECIFICATION,),
+            snapshot=_committed(snapshot),
+            checkpoint=_checkpoint(1, _committed(snapshot)),
+            qr_declaration=None,
+        )
+    assert str(path) in str(failure.value)
+    assert "cannot access prepared stage" in str(failure.value)
+
+
+def test_post_publication_validation_preserves_original_diagnostic(store, snapshot, images, monkeypatch) -> None:
+    def reject_group(*args, **kwargs):
+        raise ArtifactValidationError("controlled invalid published manifest")
+
+    monkeypatch.setattr(store, "_load_group", reject_group)
+    with pytest.raises(ArtifactValidationError, match="controlled invalid published manifest"):
+        _store_one(store, 1, snapshot, images)
 
 
 def test_reveal_advancement_reuses_artifacts_and_artifact_operations_do_not_modify_state(

@@ -262,7 +262,19 @@ def _is_link(path: Path) -> bool:
 def _exists(path: Path) -> bool:
     try:
         path.lstat()
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if getattr(error, "winerror", None) not in (None, 2, 3):
+            raise
+        return False
+    return True
+
+
+def _manifest_exists(path: Path) -> bool:
+    try:
+        path.lstat()
+    except FileNotFoundError as error:
+        if getattr(error, "winerror", None) not in (None, 2):
+            raise
         return False
     return True
 
@@ -373,6 +385,8 @@ class PreparedImageArtifactVariant:
                     raise
                 return image
         except FileNotFoundError as error:
+            if getattr(error, "winerror", None) not in (None, 2):
+                raise ArtifactAccessError(f"cannot access prepared stage {path}: {error}") from error
             raise ArtifactValidationError(f"invalid prepared stage {path}: {error}") from error
         except OSError as error:
             if error.errno is not None:
@@ -407,6 +421,8 @@ class PreparedImageArtifactVariant:
                 document["rendered_qr"] = copy.deepcopy(self._qr_declaration)
             return document
         except FileNotFoundError as error:
+            if getattr(error, "winerror", None) not in (None, 2):
+                raise ArtifactAccessError(f"cannot access prepared metadata {path}: {error}") from error
             raise ArtifactValidationError(f"invalid prepared metadata {path}: {error}") from error
         except OSError as error:
             if error.errno is not None:
@@ -496,7 +512,9 @@ class PreparedImageArtifactStore:
         for path in (*reversed(self.root.parents), self.root):
             try:
                 status = path.lstat()
-            except FileNotFoundError:
+            except FileNotFoundError as error:
+                if getattr(error, "winerror", None) not in (None, 2, 3):
+                    raise
                 continue
             if _is_link(path):
                 raise ValueError(f"artifact root cannot traverse a symbolic link or junction: {path}")
@@ -570,10 +588,10 @@ class PreparedImageArtifactStore:
                     checkpoint,
                     qr_declaration,
                 )
-        result, missing = self.load_groups(
+        result = self.load(
             revision, stages, tuple(variants), snapshot=snapshot, checkpoint=checkpoint, qr_declaration=qr_declaration
         )
-        if missing:
+        if result is None:
             raise ArtifactValidationError("stored preparation groups are not complete")
         return result
 
@@ -606,12 +624,12 @@ class PreparedImageArtifactStore:
             qr_declaration,
             produce=produce,
         )
-        result, missing = self.load_groups(
-            revision, stages, (key,), snapshot=snapshot, checkpoint=checkpoint, qr_declaration=qr_declaration
+        result = self._load_group(
+            revision, stages, presentation, (specification,), snapshot, checkpoint, qr_declaration
         )
-        if missing:
+        if result is None:
             raise ArtifactValidationError("stored preparation groups are not complete")
-        return result
+        return PreparedImageArtifactSet(revision, self.root / f"revision-{revision}", result.variants)
 
     def _store_group(
         self,
@@ -684,10 +702,13 @@ class PreparedImageArtifactStore:
         payload = directory / f"images-{token}"
         published = False
         temporary_created = False
+        payload_created = False
+        manifest_replace_started = False
         try:
             self._check_root()
             _create_directories(self.root)
             _create_directories(directory)
+            _reconcile_unfinished_payloads(directory, revision)
             temporary.mkdir()
             temporary_created = True
             variant_metadata = []
@@ -818,8 +839,15 @@ class PreparedImageArtifactStore:
                 _sync_directory(temporary / _variant_directory_name(specification))
             _sync_directory(temporary)
             os.replace(temporary, payload)
+            payload_created = True
             _sync_directory(self.root)
             _sync_directory(directory)
+            for variant in stored_variants.values():
+                for index in range(len(expected_stages)):
+                    with variant.load_stage(index):
+                        pass
+                    variant.load_association(index)
+            manifest_replace_started = True
             os.replace(payload / "manifest.json", directory / "manifest.json")
             published = True
             for specification in specifications:
@@ -829,10 +857,24 @@ class PreparedImageArtifactStore:
         except _ProducerFailure as error:
             raise error.__cause__ from None
         except (OSError, ValueError) as error:
+            uncertain = False
+            if manifest_replace_started and not published:
+                try:
+                    manifest = directory / "manifest.json"
+                    if _manifest_exists(manifest):
+                        active_payload = _manifest_payload(directory, revision)
+                        published = active_payload == payload.name
+                        uncertain = active_payload is None
+                except OSError:
+                    uncertain = True
             status = (
                 "complete set published; directory durability unconfirmed; reload before retry"
                 if published
-                else "prior manifest unchanged"
+                else (
+                    "manifest replacement outcome unconfirmed; reload before retry"
+                    if uncertain
+                    else "prior manifest unchanged"
+                )
             )
             raise ArtifactWriteError(
                 f"cannot store prepared images at {directory}: {error}; {status}", published=published
@@ -840,6 +882,17 @@ class PreparedImageArtifactStore:
         finally:
             if temporary_created and temporary.is_dir() and not _is_link(temporary):
                 shutil.rmtree(temporary, ignore_errors=True)
+            if payload_created and not published:
+                try:
+                    manifest = directory / "manifest.json"
+                    unreferenced = not manifest_replace_started or not _manifest_exists(manifest)
+                    if not unreferenced:
+                        active_payload = _manifest_payload(directory, revision)
+                        unreferenced = active_payload is not None and active_payload != payload.name
+                    if unreferenced:
+                        _remove_unfinished_payload(payload)
+                except OSError:
+                    pass
         group_variants = {
             _variant_key(specification, presentation, qr_declaration): variant
             for specification, variant in stored_variants.items()
@@ -1087,6 +1140,8 @@ class PreparedImageArtifactStore:
                         raise ValueError("effective presentation or QR changes between stages")
             return result
         except FileNotFoundError as error:
+            if getattr(error, "winerror", None) not in (None, 2, 3):
+                raise ArtifactAccessError(f"cannot access prepared images at {directory}: {error}") from error
             raise ArtifactValidationError(f"invalid prepared images at {directory}: {error}") from error
         except OSError as error:
             raise ArtifactAccessError(f"cannot access prepared images at {directory}: {error}") from error
@@ -1125,6 +1180,7 @@ class PreparedImageArtifactStore:
                         self.root, current_revision, presentation, specification, checkpoint, declaration
                     ).name
                 )
+        cleanup_errors: list[OSError] = []
         try:
             self._check_root()
             if not self.root.exists():
@@ -1152,7 +1208,10 @@ class PreparedImageArtifactStore:
                                 shutil.rmtree(collection)
                                 _sync_directory(path)
                             continue
-                        _cleanup_obsolete_payloads(collection, current_revision)
+                        try:
+                            _cleanup_obsolete_payloads(collection, current_revision)
+                        except OSError as error:
+                            cleanup_errors.append(error)
                     if active_group_names is not None and path.name not in active_group_names:
                         active_payload = _manifest_payload(path, current_revision)
                         if active_payload is not None:
@@ -1160,13 +1219,18 @@ class PreparedImageArtifactStore:
                             (path / "manifest.json").unlink()
                             _sync_directory(path)
                     else:
-                        _cleanup_obsolete_payloads(path, current_revision)
+                        try:
+                            _cleanup_obsolete_payloads(path, current_revision)
+                        except OSError as error:
+                            cleanup_errors.append(error)
                     continue
                 if _is_link(path) or not path.is_dir():
                     continue
                 if _owned_tree(path, payload=bool(temporary)):
                     shutil.rmtree(path)
                     _sync_directory(self.root)
+            if cleanup_errors:
+                raise cleanup_errors[0]
         except (OSError, ValueError) as error:
             raise ArtifactCleanupError(f"cannot clean prepared images under {self.root}: {error}") from error
 
@@ -1193,17 +1257,90 @@ def _cleanup_obsolete_payloads(directory: Path, revision: int) -> None:
     active_payload = _manifest_payload(directory, revision)
     if active_payload is None:
         return
+    errors = []
     for candidate in directory.iterdir():
-        if (
-            candidate.name == active_payload
-            or not _PAYLOAD.fullmatch(candidate.name)
-            or _is_link(candidate)
-            or not candidate.is_dir()
-            or not _owned_tree(candidate, payload=True)
-        ):
+        try:
+            if (
+                candidate.name == active_payload
+                or not _PAYLOAD.fullmatch(candidate.name)
+                or _is_link(candidate)
+                or not candidate.is_dir()
+                or not _owned_tree(candidate, payload=True)
+            ):
+                continue
+            if any(child.name == "manifest.json" for child in candidate.iterdir()):
+                _remove_unfinished_payload(candidate)
+            else:
+                shutil.rmtree(candidate)
+            _sync_directory(directory)
+        except OSError as error:
+            errors.append(error)
+    if errors:
+        raise errors[0]
+
+
+def _remove_unfinished_payload(payload: Path) -> None:
+    if _is_link(payload) or not payload.is_dir() or not _owned_tree(payload, payload=True):
+        raise OSError(f"cannot safely remove unfinished prepared-image payload {payload}")
+    marker = payload / "manifest.json"
+    for child in payload.iterdir():
+        if child == marker:
             continue
-        shutil.rmtree(candidate)
+        if child.is_dir():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+    if _exists(marker):
+        marker.unlink()
+    payload.rmdir()
+
+
+def _reconcile_unfinished_payloads(directory: Path, revision: int) -> None:
+    manifest = directory / "manifest.json"
+    manifest_present = _manifest_exists(manifest)
+    active_payload = _manifest_payload(directory, revision) if manifest_present else None
+    for candidate in directory.iterdir():
+        if not _PAYLOAD.fullmatch(candidate.name) or candidate.name == active_payload:
+            continue
+        candidate_stat = candidate.lstat()
+        if _is_link(candidate) or not stat.S_ISDIR(candidate_stat.st_mode):
+            continue
+        children = tuple(candidate.iterdir())
+        marked = any(child.name == "manifest.json" for child in children)
+        if children and not marked:
+            continue
+        if (
+            manifest_present
+            and active_payload is None
+            and marked
+            and not _unfinished_manifest_matches(candidate, revision)
+        ):
+            raise OSError(f"cannot reconcile unfinished prepared-image payload {candidate}: manifest is uncertain")
+        try:
+            _remove_unfinished_payload(candidate)
+        except OSError as error:
+            raise OSError(f"cannot remove unfinished prepared-image payload {candidate}: {error}") from error
         _sync_directory(directory)
+
+
+def _unfinished_manifest_matches(payload: Path, revision: int) -> bool:
+    manifest = payload / "manifest.json"
+    try:
+        _require_file(manifest)
+        document = json.loads(_read_bounded(manifest), object_pairs_hook=_unique_object)
+        if not isinstance(document, dict) or set(document) != {"artifacts", "sha256"}:
+            return False
+        metadata = document["artifacts"]
+        return (
+            isinstance(metadata, dict)
+            and document["sha256"] == hashlib.sha256(_canonical_json(metadata)).hexdigest()
+            and type(metadata.get("revision")) is int
+            and metadata["revision"] == revision
+            and metadata.get("image_directory") == payload.name
+            and metadata.get("association") == payload.parent.name
+        )
+    except (ValueError, RecursionError, TypeError):
+        return False
 
 
 def _manifest_payload(directory: Path, revision: int) -> str | None:
@@ -1230,7 +1367,9 @@ def _manifest_payload(directory: Path, revision: int) -> str | None:
             return None
         _require_directory(directory / name)
         return name
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if getattr(error, "winerror", None) not in (None, 2, 3):
+            raise
         return None
     except OSError:
         raise

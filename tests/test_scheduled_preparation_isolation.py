@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import errno
 import json
+import shutil
 import time
+from pathlib import Path
 from random import Random
 from threading import Event, Thread, current_thread
 
@@ -25,6 +28,149 @@ from refrain.display.coordinator import (
 from refrain.geometry import ResolvedOutputSpecification
 from refrain.publication_storage import PublicationStorageError, PublicationStore
 from refrain.runtime_control import RuntimeControlClient
+
+
+@pytest.mark.parametrize("removal_fails", [False, True])
+def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy_group(
+    tmp_path, monkeypatch, caplog, removal_fails
+):
+    workspace = Workspace(tmp_path)
+    ordinary(workspace)
+    config = yaml.safe_load(workspace.config.read_text(encoding="utf-8"))
+    healthy = {
+        "id": "healthy",
+        "type": "publish",
+        "audience": "internal",
+        "aspect_ratio": "16:9",
+        "resolution": [640, 360],
+    }
+    config["destinations"] = [healthy, {**healthy, "id": "affected", "resolution": [800, 450]}]
+    config["storage"] = {"publish": str(tmp_path / "published")}
+    workspace.config.write_text(yaml.safe_dump(config), encoding="utf-8")
+    configuration = application.load_application_config(workspace.config)
+    publications = PublicationStore.from_configuration(configuration)
+    shutdown, wake, failing = Event(), Event(), Event()
+    failing.set()
+    errors, failed_paths, failed_removals = [], [], []
+    original_open, original_rmtree = Path.open, shutil.rmtree
+
+    def fail_final_stage(path, *args, **kwargs):
+        if (
+            failing.is_set()
+            and path.name == "stage-0.png"
+            and path.parent.name == "variant-16-9-800x450"
+            and path.parent.parent.name.startswith("images-")
+        ):
+            failed_paths.append(path)
+            error = FileNotFoundError(errno.ENOENT, "controlled final-path access failure", str(path))
+            error.winerror = 3
+            raise error
+        return original_open(path, *args, **kwargs)
+
+    def fail_removal(path, *args, **kwargs):
+        path = Path(path)
+        if failing.is_set() and removal_fails and path.name == "variant-16-9-800x450":
+            failed_removals.append(path)
+            raise PermissionError(errno.EACCES, "controlled payload deletion failure", str(path))
+        return original_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", fail_final_stage)
+    monkeypatch.setattr(shutil, "rmtree", fail_removal)
+
+    def wait_for_schedule(_deadline, _event, **_kwargs):
+        wake.wait(0.1)
+        wake.clear()
+        return shutdown.is_set()
+
+    def run():
+        try:
+            application.run_application(
+                configuration,
+                workspace.state,
+                workspace.artifacts,
+                history_path=workspace.history,
+                shutdown_event=shutdown,
+                random_source=Random(1),
+                wall_clock=lambda: at(10, 7),
+                scheduling_wait=wait_for_schedule,
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if errors:
+                raise errors[0]
+            try:
+                result = predicate()
+            except PublicationStorageError:
+                result = None
+            if result:
+                return result
+            time.sleep(0.02)
+        pytest.fail("resident did not reach the expected recovery state")
+
+    thread = Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        first = wait_for(lambda: publications.read_current("healthy"))
+        wait_for(lambda: len(failed_paths) >= 1)
+        healthy_payload = next(workspace.artifacts.glob("revision-1/group-*/images-*/variant-16-9-640x360")).parent
+        healthy_bytes = {path.name: path.read_bytes() for path in (healthy_payload / "variant-16-9-640x360").iterdir()}
+        obsolete = healthy_payload.parent / ("images-" + "f" * 32)
+        shutil.copytree(healthy_payload, obsolete)
+        state = workspace.state.read_bytes()
+        checkpoint = workspace.state.with_name("publication.json").read_bytes()
+        history = workspace.history.read_bytes()
+
+        if removal_fails:
+            wait_for(
+                lambda: len(failed_removals) >= 4
+                and "cannot remove unfinished prepared-image payload" in caplog.text
+                and not obsolete.exists()
+            )
+            assert len(failed_paths) == 1
+            unfinished = failed_paths[0].parent.parent
+            assert list(unfinished.parent.glob("images-*")) == [unfinished]
+            assert (unfinished / "manifest.json").is_file()
+            assert str(unfinished) in caplog.text
+            assert "cannot remove unfinished prepared-image payload" in caplog.text
+            assert "controlled payload deletion failure" in caplog.text
+        else:
+            wait_for(
+                lambda: len(failed_paths) >= 3
+                and all(str(path) in caplog.text for path in failed_paths[:3])
+                and not obsolete.exists()
+                and not failed_paths[2].parent.parent.exists()
+            )
+            assert all(str(path) in caplog.text for path in failed_paths[:3])
+        assert "cannot access prepared stage" in caplog.text
+        affected_group = failed_paths[-1].parent.parent.parent
+        assert len(list(affected_group.glob("images-*"))) == int(removal_fails)
+        assert {path.name: path.read_bytes() for path in (healthy_payload / "variant-16-9-640x360").iterdir()} == (
+            healthy_bytes
+        )
+        assert publications.read_current("healthy").manifest.publication_id == first.manifest.publication_id
+        assert workspace.state.read_bytes() == state
+        assert workspace.state.with_name("publication.json").read_bytes() == checkpoint
+        assert workspace.history.read_bytes() == history
+
+        failing.clear()
+        wake.set()
+        recovered = wait_for(lambda: publications.read_current("affected"))
+        assert recovered.metadata["publication"]["destination_id"] == "affected"
+        assert len(list(affected_group.glob("images-*"))) == 1
+        assert publications.read_current("healthy").manifest.publication_id == first.manifest.publication_id
+        assert workspace.state.read_bytes() == state
+        assert workspace.state.with_name("publication.json").read_bytes() == checkpoint
+        assert workspace.history.read_bytes() == history
+    finally:
+        shutdown.set()
+        wake.set()
+        thread.join(30)
+        assert not thread.is_alive()
+        assert not errors
 
 
 @pytest.mark.parametrize("failed_first", [False, True])

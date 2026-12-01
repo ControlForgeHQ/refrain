@@ -1049,6 +1049,10 @@ def run_application(
                                 _LOGGER.warning("Cannot prepare scheduled images for %s: %s", key, error)
                             preparation_errors[key] = message
 
+                        try:
+                            artifact_store.cleanup(state.revision, tuple(required_keys), checkpoint=checkpoint)
+                        except ArtifactStoreError as error:
+                            _LOGGER.warning("Cannot clean obsolete prepared images: %s", error)
                         recovered = _recover_images(
                             state,
                             artifact_store,
@@ -1057,6 +1061,10 @@ def run_application(
                             checkpoint,
                             on_error=report_preparation_failure,
                         )
+                        try:
+                            artifact_store.cleanup(state.revision, tuple(required_keys), checkpoint=checkpoint)
+                        except ArtifactStoreError as error:
+                            _LOGGER.warning("Cannot clean obsolete prepared images: %s", error)
                         if recovered is None:
                             raise _RetryableApplicationError("cannot recover any scheduled image artifacts")
                         recovered_keys = set(recovered.variant_keys if recovered else ())
@@ -1066,10 +1074,6 @@ def run_application(
                                 preparation_errors.pop(key)
                         if required_keys <= recovered_keys:
                             preparation_retry_delay = 1.0
-                            try:
-                                artifact_store.cleanup(state.revision, recovered.variant_keys, checkpoint=checkpoint)
-                            except ArtifactStoreError as error:
-                                _LOGGER.warning("Cannot clean obsolete prepared images: %s", error)
                         else:
                             preparation_retry_at = monotonic_clock() + preparation_retry_delay
                             preparation_retry_delay = min(60.0, preparation_retry_delay * 2)
