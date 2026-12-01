@@ -255,9 +255,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 confirmed = confirm_operation(
                     "PURGE REFRAIN",
-                    "WARNING: this permanently removes configuration, content, and user-provided files "
-                    "within the standard Refrain locations, including custom fonts, backgrounds, and decorations "
-                    "in the standard assets directory, plus publication data. Custom storage paths are preserved.",
+                    "WARNING: this permanently removes the standard Refrain installation directories and all their "
+                    "contents, including any custom storage located within them. Filesystem redirections are not "
+                    "followed. Data outside these directories is not removed.",
                     tuple(
                         dict.fromkeys(
                             Path(path)

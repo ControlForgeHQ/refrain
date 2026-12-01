@@ -191,19 +191,6 @@ def _overlaps(first: Path, second: Path) -> bool:
     return first == second or first in second.parents or second in first.parents
 
 
-def _standard_purge_roots(paths: ApplicationPaths) -> tuple[Path, ...]:
-    candidates = tuple(
-        dict.fromkeys(
-            Path(path) for path in (paths.config_directory, paths.operational_directory, paths.cache_directory)
-        )
-    )
-    return tuple(
-        candidate
-        for candidate in candidates
-        if not any(candidate != other and candidate.is_relative_to(other) for other in candidates)
-    )
-
-
 def publication_protected_paths(
     paths: ApplicationPaths,
     configuration: ApplicationConfiguration | None = None,
@@ -222,10 +209,6 @@ def publication_protected_paths(
         Path(paths.ownership_file),
         Path(paths.control_metadata_file),
     }
-    if Path(paths.config_directory) != Path(paths.operational_directory):
-        protected.add(Path(paths.config_directory))
-    if Path(paths.state_directory) != Path(paths.operational_directory):
-        protected.add(Path(paths.state_directory))
     if configuration is not None:
         config_directory = Path(configuration.file.parent)
         protected.add(Path(configuration.file))
@@ -257,18 +240,13 @@ def validate_publication_root(
     """Fail closed if a publication root overlaps protected data or traverses a redirect."""
     root_path = _absolute(root)
     paths = application_paths or resolve_application_paths()
-    standard_publication_root = _absolute(paths.publish_directory)
-    if root_path != standard_publication_root and any(
-        root_path.is_relative_to(purge_root) for purge_root in _standard_purge_roots(paths)
-    ):
-        raise PublicationStorageError(
-            f"custom publication root {root_path} is inside a standard purge-owned directory; "
-            "choose a directory outside the standard Refrain installation"
-        )
     protected = set(publication_protected_paths(paths, configuration))
     protected.update(Path(path) for path in protected_paths)
     _check_path_components(root_path)
-    if configuration is not None and root_path == _absolute(configuration.file.parent):
+    config_directories = {Path(paths.config_directory)}
+    if configuration is not None:
+        config_directories.add(configuration.file.parent)
+    if any(root_path == _absolute(directory) for directory in config_directories):
         raise PublicationStorageError(
             f"publication root {root_path} overlaps protected Refrain configuration directory; "
             "choose a separate directory"
@@ -485,11 +463,11 @@ class PublicationStore:
     def _validate_root(self) -> Path:
         protected_paths = list(self.protected_paths)
         paths = self.application_paths or resolve_application_paths()
-        standard_root = Path(paths.publish_directory)
+        standard_root = _absolute(paths.publish_directory)
         if self.root != standard_root:
             protected_paths.append(standard_root)
         if self.configuration is not None and self.configuration.storage.publish is not None:
-            configured_root = Path(self.configuration.storage.publish)
+            configured_root = _absolute(self.configuration.storage.publish)
             if self.root != configured_root:
                 protected_paths.append(configured_root)
         self.root = validate_publication_root(
