@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import time
 from pathlib import Path
 
 import pytest
 from PIL import ImageChops
 
+import refrain.application as application
 import refrain.information_view as information_view
 import refrain.preparation as preparation
 from refrain.config import (
     ApplicationConfiguration,
     DestinationPresentation,
+    DisplayBackendConfiguration,
+    DisplayOutputConfiguration,
     FontResource,
     PreparedImageVariantKey,
     RevealSchedule,
@@ -98,6 +102,99 @@ def test_fallback_applies_destination_overrides_and_uses_one_canonical_choice(co
         with ImageChops.difference(images[specification][0], images[red][0]) as difference:
             assert difference.getbbox() is not None
         assert images[red][0].size == specification.requested_output_size
+    finally:
+        for stages in images.values():
+            for image in stages:
+                image.close()
+
+
+def test_fallback_resolves_audience_defaults_and_suppression(configuration):
+    specification = ResolvedOutputSpecification("16:10", (800, 500))
+    outputs = (
+        DisplayOutputConfiguration("external", specification, audience="external"),
+        DisplayOutputConfiguration(
+            "internal",
+            specification,
+            DestinationPresentation(qr_enabled=False),
+            audience="internal",
+        ),
+    )
+    configuration = replace(
+        configuration,
+        display_backends=(DisplayBackendConfiguration("publish", outputs),),
+        qr_defaults={"external": "external payload", "internal": "internal payload"},
+    )
+
+    destination_keys, declarations = application._fallback_destination_requirements(configuration)
+
+    external_key = destination_keys["external"]
+    internal_key = destination_keys["internal"]
+    assert external_key != internal_key
+    assert declarations[external_key] == {"payload": "external payload", "visibility": ["external"]}
+    assert declarations[internal_key] is None
+
+
+def test_fallback_absent_and_null_audience_defaults_share_qr_free_variant(configuration):
+    specification = ResolvedOutputSpecification("16:10", (800, 500))
+    outputs = (
+        DisplayOutputConfiguration("external", specification, audience="external"),
+        DisplayOutputConfiguration("internal", specification, audience="internal"),
+    )
+    configuration = replace(
+        configuration,
+        display_backends=(DisplayBackendConfiguration("publish", outputs),),
+        qr_defaults={"external": None},
+    )
+
+    destination_keys, declarations = application._fallback_destination_requirements(configuration)
+
+    assert destination_keys["external"] == destination_keys["internal"] == specification
+    assert declarations == {specification: None}
+
+
+def test_fallback_identical_audience_defaults_share_preparation_key(configuration):
+    specification = ResolvedOutputSpecification("16:10", (800, 500))
+    outputs = (
+        DisplayOutputConfiguration("external", specification, audience="external"),
+        DisplayOutputConfiguration("internal", specification, audience="internal"),
+    )
+    configuration = replace(
+        configuration,
+        display_backends=(DisplayBackendConfiguration("publish", outputs),),
+        qr_defaults={"external": "shared payload", "internal": "shared payload"},
+    )
+
+    destination_keys, declarations = application._fallback_destination_requirements(configuration)
+
+    assert destination_keys["external"] == destination_keys["internal"]
+    assert declarations == {destination_keys["external"]: {"payload": "shared payload", "visibility": ["external"]}}
+
+
+def test_fallback_renders_each_audience_qr_declaration(configuration, monkeypatch):
+    specification = ResolvedOutputSpecification("16:10", (800, 500))
+    external = PreparedImageVariantKey(specification, DestinationPresentation(), "external payload")
+    internal = PreparedImageVariantKey(specification, DestinationPresentation(), "internal payload")
+    declarations = {
+        external: {"payload": "external payload", "visibility": ["external"]},
+        internal: {"payload": "internal payload", "visibility": ["internal"]},
+    }
+    rendered_payloads = []
+    render_qr = preparation.render_qr_code
+
+    def capture_qr(parameters, canvas_size, placement):
+        rendered_payloads.append(parameters.url)
+        return render_qr(parameters, canvas_size, placement)
+
+    monkeypatch.setattr(preparation, "render_qr_code", capture_qr)
+    images = information_view.prepare_no_eligible_fallback(
+        configuration,
+        (external, internal),
+        qr_declarations_by_variant=declarations,
+    )
+    try:
+        assert rendered_payloads == ["external payload", "internal payload"]
+        with ImageChops.difference(images[external][0], images[internal][0]) as difference:
+            assert difference.getbbox() is not None
     finally:
         for stages in images.values():
             for image in stages:

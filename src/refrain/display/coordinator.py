@@ -394,15 +394,16 @@ class DisplayPublicationCoordinator:
         images: Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, Image.Image],
         *,
         allow_missing: bool = False,
+        destination_keys: Mapping[str, ResolvedOutputSpecification | PreparedImageVariantKey] | None = None,
     ) -> None:
         """Publish a complete application-owned view through scheduled coordination."""
         with self._condition:
             self._transient_presentations.add(identity)
         try:
             if allow_missing:
-                self.publish(identity, images, _allow_missing=True)
+                self.publish(identity, images, destination_keys=destination_keys, _allow_missing=True)
             else:
-                self.publish(identity, images)
+                self.publish(identity, images, destination_keys=destination_keys)
         finally:
             with self._condition:
                 self._transient_presentations.discard(identity)

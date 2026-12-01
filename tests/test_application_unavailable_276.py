@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import shutil
 from dataclasses import replace
@@ -8,14 +9,17 @@ from pathlib import Path
 from threading import Event
 
 import pytest
-from PIL import Image
+import yaml
+from PIL import Image, ImageChops
 from test_application import RuntimeClock, Workspace, at, ordinary, run_continuously
 from test_persistence import _write_document
 
 import refrain.application as application
 import refrain.display.coordinator as coordinator_module
+import refrain.display.publication as publication_backend
 import refrain.preparation as preparation
 from refrain.display import DisplayBackendInitializationError, DisplayBackendUpdateError
+from refrain.publication_storage import PublicationStore
 
 
 @pytest.fixture
@@ -512,6 +516,80 @@ def test_startup_publishes_healthy_fallback_variant_when_another_fails(workspace
     assert result is None
     assert display.sizes == [(800, 500)]
     assert not workspace.state.exists() and not workspace.history.exists()
+
+
+def test_fallback_publishes_audience_qr_variants_as_transient_filesystem_datasets(
+    workspace: Workspace, tmp_path: Path, monkeypatch
+) -> None:
+    workspace.entry("special", 'eligibility:\n  - month: 4\nquotations:\n  - "Later"\n')
+    config = yaml.safe_load(workspace.config.read_text(encoding="utf-8"))
+    config["destinations"] = [
+        {
+            "id": "external",
+            "type": "publish",
+            "audience": "external",
+            "aspect_ratio": "16:10",
+            "resolution": [800, 500],
+        },
+        {
+            "id": "internal",
+            "type": "publish",
+            "audience": "internal",
+            "aspect_ratio": "16:10",
+            "resolution": [800, 500],
+        },
+    ]
+    config["presentation"]["qr"] = {
+        "external": "external fallback payload",
+        "internal": "internal fallback payload",
+    }
+    workspace.config.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    store = PublicationStore(
+        tmp_path / "publications",
+        protected_paths=(workspace.config, workspace.content, workspace.state.parent, workspace.artifacts),
+    )
+    prepared_images = {}
+    prepare_variant = preparation._prepare_daily_images_for_specification
+
+    def capture_variant(snapshot, stages, configuration, specification, choices, overrides, key, **kwargs):
+        images = prepare_variant(snapshot, stages, configuration, specification, choices, overrides, key, **kwargs)
+        payload = getattr(key, "qr_payload", None)
+        if payload is not None:
+            prepared_images[payload] = images[0].copy()
+        return images
+
+    monkeypatch.setattr(preparation, "_prepare_daily_images_for_specification", capture_variant)
+    state, _display = workspace.run(
+        at(10, 8),
+        backend_factory=lambda _configuration: publication_backend.FilesystemPublicationDisplayBackend(store),
+    )
+
+    try:
+        assert state is None
+        assert set(prepared_images) == {"external fallback payload", "internal fallback payload"}
+        datasets = {identifier: store.read_current(identifier) for identifier in ("external", "internal")}
+        for identifier, payload in (
+            ("external", "external fallback payload"),
+            ("internal", "internal fallback payload"),
+        ):
+            dataset = datasets[identifier]
+            assert set(dataset.metadata) == {"schema_version", "publication"}
+            assert dataset.metadata["publication"]["type"] == "transient"
+            assert dataset.metadata["publication"]["destination_id"] == identifier
+            with Image.open(io.BytesIO(dataset.image)) as delivered:
+                with ImageChops.difference(delivered, prepared_images[payload]) as difference:
+                    assert difference.getbbox() is None
+        with ImageChops.difference(
+            prepared_images["external fallback payload"], prepared_images["internal fallback payload"]
+        ) as difference:
+            assert difference.getbbox() is not None
+        assert not workspace.state.exists()
+        assert not workspace.history.exists()
+        assert not workspace.state.with_name("publication.json").exists()
+        assert not workspace.artifacts.exists()
+    finally:
+        for image in prepared_images.values():
+            image.close()
 
 
 def test_missing_fallback_variant_does_not_block_external_transient(workspace: Workspace) -> None:

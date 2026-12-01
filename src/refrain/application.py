@@ -397,14 +397,37 @@ def _publish_transient_fallback(
     coordinator: DisplayPublicationCoordinator,
     identity: tuple[int, int],
     images: Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, Image.Image],
+    destination_keys: Mapping[str, ResolvedOutputSpecification | PreparedImageVariantKey],
 ) -> None:
-    coordinator.publish_transient_presentation(identity, images, allow_missing=True)
+    coordinator.publish_transient_presentation(identity, images, allow_missing=True, destination_keys=destination_keys)
 
 
 def _fallback_variant_failure(
     key: ResolvedOutputSpecification | PreparedImageVariantKey, error: DailyImagePreparationError
 ) -> None:
     _LOGGER.warning("Cannot prepare no-eligible-content fallback for %s: %s", key, error)
+
+
+def _fallback_destination_requirements(
+    configuration: ApplicationConfiguration,
+) -> tuple[
+    dict[str, ResolvedOutputSpecification | PreparedImageVariantKey],
+    dict[ResolvedOutputSpecification | PreparedImageVariantKey, dict[str, object] | None],
+]:
+    destination_keys = {}
+    qr_declarations = {}
+    for backend in configuration.display_backends:
+        for output in backend.outputs:
+            payload = configuration.qr_defaults.get(output.audience)
+            if not configuration.qr_enabled or output.presentation.qr_enabled is False:
+                payload = None
+            key = output.prepared_image_key_for_qr(payload)
+            destination_keys[output.identifier] = key
+            if key not in qr_declarations:
+                qr_declarations[key] = (
+                    None if payload is None else {"payload": payload, "visibility": [output.audience]}
+                )
+    return destination_keys, qr_declarations
 
 
 def _destination_variant_images(
@@ -689,6 +712,8 @@ def run_application(
     library_retry_at = 0.0
     fallback_date: date | None = None
     fallback_pending: tuple[ResolvedOutputSpecification | PreparedImageVariantKey, ...] = ()
+    fallback_destination_keys: dict[str, ResolvedOutputSpecification | PreparedImageVariantKey] = {}
+    fallback_qr_declarations: dict[ResolvedOutputSpecification | PreparedImageVariantKey, dict[str, object] | None] = {}
     fallback_canonical: dict[str, object] = {}
     fallback_errors: dict[ResolvedOutputSpecification | PreparedImageVariantKey, str] = {}
     fallback_retry_at = 0.0
@@ -873,6 +898,8 @@ def run_application(
                         latest_desired = None
                         fallback_date = None
                         fallback_pending = ()
+                        fallback_destination_keys = {}
+                        fallback_qr_declarations = {}
                         fallback_canonical = {}
                         fallback_errors = {}
                         fallback_retry_at = 0.0
@@ -903,6 +930,7 @@ def run_application(
                                 prepared = prepare_no_eligible_fallback(
                                     configuration,
                                     fallback_pending,
+                                    qr_declarations_by_variant=fallback_qr_declarations,
                                     on_variant_error=report_fallback_failure,
                                     canonical_cache=fallback_canonical,
                                 )
@@ -924,6 +952,7 @@ def run_application(
                                         coordinator,
                                         identity,
                                         images,
+                                        fallback_destination_keys,
                                     )
                                 if not coordinator.expire_all_day_holds(display_date):
                                     continue
@@ -957,7 +986,10 @@ def run_application(
                     except NoEligibleQuotationError as error:
                         _LOGGER.warning("%s; presenting the no-eligible-content fallback", error)
                         fallback_date = display_date
-                        fallback_pending = tuple(configuration.required_prepared_image_keys)
+                        fallback_destination_keys, fallback_qr_declarations = _fallback_destination_requirements(
+                            configuration
+                        )
+                        fallback_pending = tuple(dict.fromkeys(fallback_destination_keys.values()))
                         library_retry_date = None
                         resident_started = True
                         continue

@@ -2097,11 +2097,16 @@ def _prepare_uncommitted_literary_images(
     configuration: ApplicationConfiguration,
     output_specifications: Sequence[ResolvedOutputSpecification | PreparedImageVariantKey],
     *,
+    qr_declarations_by_variant: (
+        Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, Mapping[str, object] | None] | None
+    ) = None,
     on_variant_error: (
         Callable[[ResolvedOutputSpecification | PreparedImageVariantKey, DailyImagePreparationError], None] | None
     ) = None,
     canonical_cache: dict[str, object] | None = None,
 ) -> Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, tuple[Image.Image, ...]]:
+    if qr_declarations_by_variant is not None and not set(output_specifications).issubset(qr_declarations_by_variant):
+        raise DailyImagePreparationError("QR declarations must identify every fallback image variant")
     content = _UncommittedLiteraryContent(composition.quotation, composition.source, composition.attribution)
     chooser = random.Random()
     if canonical_cache is not None and canonical_cache:
@@ -2117,21 +2122,51 @@ def _prepare_uncommitted_literary_images(
             attribution=composition.attribution is not None,
         ),
     )
-    if on_variant_error is None:
+
+    def prepare_variants(
+        variants: Sequence[ResolvedOutputSpecification | PreparedImageVariantKey],
+        declaration: Mapping[str, object] | None,
+    ) -> Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, tuple[Image.Image, ...]]:
         return prepare_daily_images(
-            content, stages, configuration, output_specifications, chooser=chooser, canonical_presentation=canonical
+            content,
+            stages,
+            configuration,
+            variants,
+            chooser=chooser,
+            canonical_presentation=canonical,
+            qr_declaration=declaration,
         )
+
+    if on_variant_error is None:
+        if qr_declarations_by_variant is None:
+            return prepare_variants(output_specifications, None)
+        groups: dict[
+            tuple[str, tuple[str, ...]] | None, list[ResolvedOutputSpecification | PreparedImageVariantKey]
+        ] = {}
+        declarations: dict[tuple[str, tuple[str, ...]] | None, Mapping[str, object] | None] = {}
+        for key in dict.fromkeys(output_specifications):
+            declaration = qr_declarations_by_variant[key]
+            group_key = None if declaration is None else (declaration["payload"], tuple(declaration["visibility"]))
+            groups.setdefault(group_key, []).append(key)
+            declarations[group_key] = declaration
+        results: dict[ResolvedOutputSpecification | PreparedImageVariantKey, tuple[Image.Image, ...]] = {}
+        try:
+            for group_key, variants in groups.items():
+                results.update(prepare_variants(variants, declarations[group_key]))
+        except Exception:
+            for images in results.values():
+                for image in images:
+                    image.close()
+            raise
+        return MappingProxyType(results)
     if not output_specifications:
         raise DailyImagePreparationError("output_specifications must be a nonempty sequence")
     results = {}
     try:
         for key in dict.fromkeys(output_specifications):
             try:
-                results.update(
-                    prepare_daily_images(
-                        content, stages, configuration, (key,), chooser=chooser, canonical_presentation=canonical
-                    )
-                )
+                declaration = None if qr_declarations_by_variant is None else qr_declarations_by_variant[key]
+                results.update(prepare_variants((key,), declaration))
             except DailyImagePreparationError as error:
                 on_variant_error(key, error)
     except Exception:
