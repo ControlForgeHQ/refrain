@@ -240,6 +240,14 @@ def normalize_quotation(text: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFC", text)).strip()
 
 
+def _is_utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _diagnose(diagnostics: list[ContentDiagnostic], file: Path, field: str, message: str) -> None:
     diagnostics.append(ContentDiagnostic(file=file, field=field, message=message))
 
@@ -554,6 +562,8 @@ def _validate_entry(data: object, file: Path, diagnostics: list[ContentDiagnosti
                 _diagnose(diagnostics, file, field, "must be a string")
             elif not value.strip():
                 _diagnose(diagnostics, file, field, "must contain meaningful text")
+            elif not _is_utf8(value):
+                _diagnose(diagnostics, file, field, "must be representable as UTF-8")
             else:
                 quotations.append(Quotation(text=value, identity=normalize_quotation(value)))
 
@@ -564,6 +574,8 @@ def _validate_entry(data: object, file: Path, diagnostics: list[ContentDiagnosti
             optional_strings[field] = None
         elif not isinstance(value, str) or not value.strip():
             _diagnose(diagnostics, file, field, "must be a nonblank string when supplied")
+        elif not _is_utf8(value):
+            _diagnose(diagnostics, file, field, "must be representable as UTF-8")
         else:
             optional_strings[field] = value
 
@@ -700,10 +712,17 @@ def _load_content_library(
     directory = Path(content_directory)
     try:
         is_directory = directory.is_dir()
+        redirected = is_redirected(directory) if is_directory else False
     except OSError as error:
         diagnostic = ContentDiagnostic(directory, "$", f"cannot access content directory: {error}")
         _log_diagnostic(diagnostic, logging.ERROR)
         raise ContentLibraryError((diagnostic,)) from error
+    if redirected:
+        diagnostic = ContentDiagnostic(
+            directory, "$", "content directory is a link or other filesystem redirection; use an actual directory"
+        )
+        _log_diagnostic(diagnostic, logging.ERROR)
+        raise ContentLibraryError((diagnostic,))
     if not is_directory:
         diagnostic = ContentDiagnostic(directory, "$", "content directory does not exist or is not a directory")
         _log_diagnostic(diagnostic, logging.ERROR)

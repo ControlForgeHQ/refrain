@@ -53,17 +53,20 @@ class _StrictSafeLoader(yaml.SafeLoader):
 
 def load_yaml(contents: str, *, allow_non_string_keys: bool = False) -> object:
     """Parse one YAML document, rejecting aliases, anchors, and duplicate keys."""
-    for event in yaml.parse(contents, Loader=yaml.SafeLoader):
-        if isinstance(event, AliasEvent) or getattr(event, "anchor", None) is not None:
-            raise yaml.YAMLError("anchors and aliases are not supported")
-    loader = _StrictSafeLoader(contents)
-    loader.allow_non_string_keys = allow_non_string_keys
     try:
-        return loader.get_single_data()
+        for event in yaml.parse(contents, Loader=yaml.SafeLoader):
+            if isinstance(event, AliasEvent) or getattr(event, "anchor", None) is not None:
+                raise yaml.YAMLError("anchors and aliases are not supported")
+        loader = _StrictSafeLoader(contents)
+        loader.allow_non_string_keys = allow_non_string_keys
+        try:
+            return loader.get_single_data()
+        finally:
+            loader.dispose()
     except (KeyError, ValueError) as error:
         raise yaml.YAMLError(f"invalid YAML scalar: {error}") from error
-    finally:
-        loader.dispose()
+    except RecursionError as error:
+        raise yaml.YAMLError("YAML document is too deeply nested to parse") from error
 
 
 def yaml_error_location(error: yaml.YAMLError) -> str | None:

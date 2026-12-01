@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import subprocess
 from datetime import datetime, timezone
 
 import pytest
@@ -400,8 +399,7 @@ def test_windows_cleanup_removes_nested_contents_without_following_links(tmp_pat
     assert sentinel.read_bytes() == b"preserve"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows junctions are unavailable")
-def test_owned_cleanup_unlinks_windows_junction_without_following_target(tmp_path) -> None:
+def test_owned_cleanup_unlinks_windows_junction_without_following_target(tmp_path, junction_or_skip) -> None:
     store = PublicationStore(tmp_path / "publish")
     with Image.new("RGB", OUTPUT.requested_output_size) as image:
         store.publish("screen", image, transient("old"))
@@ -410,12 +408,7 @@ def test_owned_cleanup_unlinks_windows_junction_without_following_target(tmp_pat
     sentinel = outside / "sentinel"
     sentinel.write_bytes(b"preserve")
     junction = store.root / "screen" / "junction"
-    subprocess.run(
-        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
-        check=True,
-        capture_output=True,
-    )
-    assert junction.is_junction()
+    junction_or_skip(junction, outside)
     with Image.new("RGB", OUTPUT.requested_output_size) as image:
         manifest = store.publish("screen", image, transient("new"))
     assert not junction.exists()

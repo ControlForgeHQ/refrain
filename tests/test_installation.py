@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
+import conftest
 import pytest
 import yaml
 from PIL import Image
@@ -433,6 +434,53 @@ def test_symlink_helper_does_not_skip_unrelated_creation_errors(tmp_path: Path, 
 
     with pytest.raises(FileExistsError):
         symlink_or_skip(link, tmp_path / "target")
+
+
+def test_junction_helper_skips_when_capability_probe_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junction_or_skip
+) -> None:
+    monkeypatch.setattr(conftest.sys, "platform", "win32")
+    monkeypatch.setattr(conftest.ctypes, "FormatError", lambda code: "denied", raising=False)
+    monkeypatch.setattr(
+        conftest.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="denied")
+    )
+    with pytest.raises(pytest.skip.Exception, match="unavailable or denied"):
+        junction_or_skip(tmp_path / "link", tmp_path / "target")
+
+
+def test_junction_helper_does_not_skip_unexpected_probe_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junction_or_skip
+) -> None:
+    monkeypatch.setattr(conftest.sys, "platform", "win32")
+    monkeypatch.setattr(conftest.ctypes, "FormatError", lambda code: "denied", raising=False)
+    monkeypatch.setattr(
+        conftest.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="unexpected setup failure"),
+    )
+    with pytest.raises(OSError, match="unexpected setup failure"):
+        junction_or_skip(tmp_path / "link", tmp_path / "target")
+
+
+def test_junction_helper_does_not_skip_actual_creation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junction_or_skip
+) -> None:
+    monkeypatch.setattr(conftest.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "is_junction", lambda self: True)
+    calls = 0
+
+    def run(command, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            Path(command[-2]).mkdir()
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="unexpected setup failure")
+
+    monkeypatch.setattr(conftest.subprocess, "run", run)
+    with pytest.raises(OSError, match="unexpected setup failure"):
+        junction_or_skip(tmp_path / "link", tmp_path / "target")
+    assert calls == 2
 
 
 @pytest.mark.parametrize(

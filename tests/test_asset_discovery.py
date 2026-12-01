@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import logging
-import os
 import shutil
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1154,6 +1152,22 @@ def _write_discovery_package(directory: Path, category: str, identifier: str) ->
 
 
 @pytest.mark.parametrize("category", ["fonts", "backgrounds", "decorations"])
+def test_deeply_nested_manifest_is_excluded_independently(tmp_path: Path, caplog, category: str) -> None:
+    config_path = _write_config(tmp_path / "config.yaml")
+    root = tmp_path / "assets" / category
+    _write_discovery_package(root / "ordinary", category, "ordinary-resource")
+    manifest = _write_discovery_package(root / "deep", category, "deep-resource")
+    manifest.write_text("deep: " + "[" * 2000 + "0" + "]" * 2000, encoding="utf-8")
+
+    registry = getattr(load_application_config(config_path), category)
+
+    assert "ordinary-resource" in registry
+    assert "deep-resource" not in registry
+    assert str(manifest) in caplog.text
+    assert "deeply nested" in caplog.text
+
+
+@pytest.mark.parametrize("category", ["fonts", "backgrounds", "decorations"])
 @pytest.mark.parametrize("blocked_part", ["category", "directory", "manifest"])
 def test_resource_inspection_failure_is_reported_and_isolated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog, category: str, blocked_part: str
@@ -1248,9 +1262,9 @@ def test_asset_parent_inspection_failure_is_reported(tmp_path: Path, monkeypatch
 
 @pytest.mark.parametrize("category", ["fonts", "backgrounds", "decorations"])
 @pytest.mark.parametrize("kind", ["symlink", "junction"])
-def test_resource_discovery_excludes_redirected_directories(tmp_path: Path, caplog, category: str, kind: str) -> None:
-    if kind == "junction" and os.name != "nt":
-        pytest.skip("Windows junctions are unavailable on this platform")
+def test_resource_discovery_excludes_redirected_directories(
+    tmp_path: Path, caplog, category: str, kind: str, symlink_or_skip, junction_or_skip
+) -> None:
     config_path = _write_config(tmp_path / "config.yaml")
     root = tmp_path / "assets" / category
     _write_discovery_package(root / "ordinary", category, "ordinary-resource")
@@ -1258,14 +1272,9 @@ def test_resource_discovery_excludes_redirected_directories(tmp_path: Path, capl
     _write_discovery_package(outside, category, "redirected-resource")
     link = root / "redirected"
     if kind == "junction":
-        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True)
-        if result.returncode:
-            pytest.skip(f"junction creation is unavailable: {result.stderr.decode(errors='replace')}")
+        junction_or_skip(link, outside)
     else:
-        try:
-            link.symlink_to(outside, target_is_directory=True)
-        except OSError as error:
-            pytest.skip(f"symlink creation is unavailable: {error}")
+        symlink_or_skip(link, outside, directory=True)
 
     registry = getattr(load_application_config(config_path), category)
     assert "ordinary-resource" in registry

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
 from datetime import date, time
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +72,74 @@ def test_loads_multiple_files_and_nested_directories(tmp_path: Path, caplog) -> 
     assert [quotation.text for quotation in entries[1].quotations] == ["First candidate.", "Second candidate."]
     assert all(entry.file is not None for entry in entries)
     assert not [record for record in caplog.records if record.levelno >= logging.INFO]
+
+
+@pytest.mark.parametrize("field", ["quotations", "source", "attribution"])
+@pytest.mark.parametrize("escape", [r"\uD800", r"\uDFFF"])
+def test_invalid_escaped_literary_unicode_excludes_only_affected_entry(
+    tmp_path: Path, caplog, field: str, escape: str
+) -> None:
+    write_entry(
+        tmp_path / "valid.yaml",
+        entry_data(id="valid", quotations=["  Café — 日本語\n\n𝄞  "], source="  source  ", attribution="作者"),
+    )
+    value = f'["bad {escape}"]' if field == "quotations" else f'"bad {escape}"'
+    other = "" if field == "quotations" else 'quotations: ["valid"]\n'
+    (tmp_path / "invalid.yaml").write_text(f"id: invalid\n{other}{field}: {value}\n", encoding="utf-8")
+
+    entries = load_content_library(tmp_path)
+
+    assert [entry.id for entry in entries] == ["valid"]
+    assert entries[0].quotations[0].text == "  Café — 日本語\n\n𝄞  "
+    assert entries[0].source == "  source  "
+    assert entries[0].attribution == "作者"
+    assert "invalid.yaml" in caplog.text
+    assert f"{field}[0]" in caplog.text if field == "quotations" else f": {field}:" in caplog.text
+    assert "UTF-8" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_discovery_rejects_redirected_root(tmp_path: Path, kind: str, symlink_or_skip, junction_or_skip) -> None:
+    outside = tmp_path / "outside"
+    write_entry(outside / "hidden.yaml", entry_data(id="hidden"))
+    root = tmp_path / "redirected"
+    if kind == "junction":
+        junction_or_skip(root, outside)
+    else:
+        symlink_or_skip(root, outside, directory=True)
+
+    diagnostics = diagnostics_for(root)
+
+    assert str(root) in diagnostics[0]
+    assert "redirection" in diagnostics[0]
+
+
+def test_discovery_rejects_reparse_root_before_enumeration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_entry(tmp_path / "hidden.yaml", entry_data(id="hidden"))
+    original_lstat = Path.lstat
+
+    def reparse_lstat(path: Path):
+        status = original_lstat(path)
+        if path == tmp_path:
+            return SimpleNamespace(st_mode=status.st_mode, st_file_attributes=0x400)
+        return status
+
+    def unexpected_walk(*args, **kwargs):
+        pytest.fail("redirected content root was traversed")
+
+    monkeypatch.setattr(Path, "lstat", reparse_lstat)
+    monkeypatch.setattr(content_module.os, "walk", unexpected_walk)
+    assert "redirection" in diagnostics_for(tmp_path)[0]
+
+
+def test_deeply_nested_yaml_excludes_only_affected_file(tmp_path: Path, caplog) -> None:
+    write_entry(tmp_path / "valid.yaml", entry_data(id="valid"))
+    (tmp_path / "deep.yaml").write_text("deep: " + "[" * 2000 + "0" + "]" * 2000, encoding="utf-8")
+
+    assert [entry.id for entry in load_content_library(tmp_path)] == ["valid"]
+    assert "deep.yaml" in caplog.text
+    assert "deeply nested" in caplog.text
+    assert "excluded" in caplog.text
 
 
 def test_actions_default_to_empty_and_preserve_order_duplicates_and_opaque_payloads(tmp_path: Path, caplog) -> None:
@@ -814,23 +881,18 @@ def test_inaccessible_directory_during_traversal_is_reported(tmp_path: Path, mon
 
 
 @pytest.mark.parametrize("kind", ["symlink", "junction"])
-def test_discovery_excludes_redirected_directories(tmp_path: Path, kind: str) -> None:
-    if kind == "junction" and os.name != "nt":
-        pytest.skip("Windows junctions are unavailable on this platform")
+def test_discovery_excludes_redirected_directories(
+    tmp_path: Path, kind: str, symlink_or_skip, junction_or_skip
+) -> None:
     library = tmp_path / "library"
     write_entry(library / "nested" / "ordinary.yaml", entry_data(id="ordinary"))
     outside = tmp_path / "outside"
     write_entry(outside / "hidden.yaml", entry_data(id="hidden"))
     link = library / "redirected"
     if kind == "junction":
-        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True)
-        if result.returncode:
-            pytest.skip(f"junction creation is unavailable: {result.stderr.decode(errors='replace')}")
+        junction_or_skip(link, outside)
     else:
-        try:
-            link.symlink_to(outside, target_is_directory=True)
-        except OSError as error:
-            pytest.skip(f"symlink creation is unavailable: {error}")
+        symlink_or_skip(link, outside, directory=True)
 
     assert [entry.id for entry in load_content_library(library)] == ["ordinary"]
 

@@ -29,6 +29,15 @@ def _config(**section: object) -> dict[str, object]:
     }
 
 
+def test_deeply_nested_yaml_is_rejected_as_invalid_configuration(tmp_path: Path) -> None:
+    file = tmp_path / "config.yaml"
+    file.write_text("deep: " + "[" * 2000 + "0" + "]" * 2000, encoding="utf-8")
+
+    with pytest.raises(ApplicationConfigurationError, match="invalid or unsupported YAML") as error:
+        load_image_server_config(file)
+    assert str(file) in str(error.value)
+
+
 def test_defaults_and_isolation_from_resident_fields(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     data = _config()
     data.update(
