@@ -30,6 +30,58 @@ def test_uninitialized_unavailable_is_fatal(workspace: Workspace) -> None:
     assert not workspace.state.exists()
 
 
+def test_invalid_sources_do_not_prevent_valid_unicode_selection_and_persistence(workspace: Workspace, caplog) -> None:
+    workspace.entry("valid", 'quotations: ["  Café — line\\nnext  "]\nsource: "  Livre  "\nattribution: "Écrivain"\n')
+    for field in ("quotations", "source", "attribution"):
+        value = '["bad \\uD800"]' if field == "quotations" else '"bad \\uD800"'
+        other = "" if field == "quotations" else 'quotations: ["valid"]\n'
+        workspace.entry(f"bad-{field}", f"{other}{field}: {value}\n")
+    workspace.entry("deep", "deep: " + "[" * 2000 + "0" + "]" * 2000)
+
+    state, _ = workspace.run(at(10, 8))
+    recovered = workspace.load()
+
+    assert state == recovered
+    assert recovered.snapshot.entry_id == "valid"
+    assert recovered.snapshot.quotation_text == "  Café — line\nnext  "
+    assert recovered.snapshot.source == "  Livre  "
+    assert recovered.snapshot.attribution == "Écrivain"
+    assert recovered.snapshot.quotation_identity in recovered.repetition_history
+    assert len(workspace.history_records()) == 1
+    for name in ("bad-quotations", "bad-source", "bad-attribution", "deep"):
+        assert f"{name}.yaml" in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["invalid-unicode", "deep-yaml", "redirected-root"])
+def test_unusable_library_preserves_committed_state(workspace: Workspace, failure: str, symlink_or_skip) -> None:
+    ordinary(workspace)
+    workspace.run(at(10, 8))
+    original_state = workspace.state.read_bytes()
+    original_history = workspace.history.read_bytes()
+    checkpoint = workspace.state.with_name("publication.json")
+    original_checkpoint = checkpoint.read_bytes()
+
+    if failure == "redirected-root":
+        outside = workspace.root / "outside"
+        workspace.content.rename(outside)
+        symlink_or_skip(workspace.content, outside, directory=True)
+    else:
+        contents = (
+            'id: invalid\nquotations: ["bad \\uD800"]\n'
+            if failure == "invalid-unicode"
+            else "deep: " + "[" * 2000 + "0" + "]" * 2000
+        )
+        (workspace.content / "ordinary.yaml").write_text(contents, encoding="utf-8")
+
+    state, display = workspace.run(at(11, 8))
+
+    assert state == workspace.load()
+    assert workspace.state.read_bytes() == original_state
+    assert workspace.history.read_bytes() == original_history
+    assert checkpoint.read_bytes() == original_checkpoint
+    assert not display.images
+
+
 def test_invalid_selection_replaced_using_recovered_revision_and_history(workspace: Workspace) -> None:
     ordinary(workspace)
     original, _ = workspace.run(at(10, 8))
