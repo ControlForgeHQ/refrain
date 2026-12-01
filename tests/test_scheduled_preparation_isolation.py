@@ -125,7 +125,11 @@ def test_repeated_final_path_failure_cleans_obsolete_cache_and_preserves_healthy
         history = workspace.history.read_bytes()
 
         if removal_fails:
-            wait_for(lambda: len(failed_removals) >= 4 and not obsolete.exists())
+            wait_for(
+                lambda: len(failed_removals) >= 4
+                and "cannot remove unfinished prepared-image payload" in caplog.text
+                and not obsolete.exists()
+            )
             assert len(failed_paths) == 1
             unfinished = failed_paths[0].parent.parent
             assert list(unfinished.parent.glob("images-*")) == [unfinished]

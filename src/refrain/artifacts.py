@@ -1254,11 +1254,13 @@ def _cleanup_obsolete_payloads(directory: Path, revision: int) -> None:
             or not _PAYLOAD.fullmatch(candidate.name)
             or _is_link(candidate)
             or not candidate.is_dir()
-            or any(child.name == "manifest.json" for child in candidate.iterdir())
             or not _owned_tree(candidate, payload=True)
         ):
             continue
-        shutil.rmtree(candidate)
+        if any(child.name == "manifest.json" for child in candidate.iterdir()):
+            _remove_unfinished_payload(candidate)
+        else:
+            shutil.rmtree(candidate)
         _sync_directory(directory)
 
 
@@ -1289,15 +1291,40 @@ def _reconcile_unfinished_payloads(directory: Path, revision: int) -> None:
         if _is_link(candidate) or not stat.S_ISDIR(candidate_stat.st_mode):
             continue
         children = tuple(candidate.iterdir())
-        if children and not any(child.name == "manifest.json" for child in children):
+        marked = any(child.name == "manifest.json" for child in children)
+        if children and not marked:
             continue
-        if manifest_present and active_payload is None:
+        if (
+            manifest_present
+            and active_payload is None
+            and not (marked and _unfinished_manifest_matches(candidate, revision))
+        ):
             raise OSError(f"cannot reconcile unfinished prepared-image payload {candidate}: manifest is uncertain")
         try:
             _remove_unfinished_payload(candidate)
         except OSError as error:
             raise OSError(f"cannot remove unfinished prepared-image payload {candidate}: {error}") from error
         _sync_directory(directory)
+
+
+def _unfinished_manifest_matches(payload: Path, revision: int) -> bool:
+    manifest = payload / "manifest.json"
+    try:
+        _require_file(manifest)
+        document = json.loads(_read_bounded(manifest), object_pairs_hook=_unique_object)
+        if not isinstance(document, dict) or set(document) != {"artifacts", "sha256"}:
+            return False
+        metadata = document["artifacts"]
+        return (
+            isinstance(metadata, dict)
+            and document["sha256"] == hashlib.sha256(_canonical_json(metadata)).hexdigest()
+            and type(metadata.get("revision")) is int
+            and metadata["revision"] == revision
+            and metadata.get("image_directory") == payload.name
+            and metadata.get("association") == payload.parent.name
+        )
+    except (ValueError, RecursionError, TypeError):
+        return False
 
 
 def _manifest_payload(directory: Path, revision: int) -> str | None:
