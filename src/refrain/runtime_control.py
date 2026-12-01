@@ -804,6 +804,7 @@ class RuntimeControlServer:
             EOFError,
             ValueError,
             TypeError,
+            SyntaxError,
             UnidentifiedImageError,
             Image.DecompressionBombError,
         ) as error:
@@ -1012,6 +1013,20 @@ class RuntimeControlServer:
                     or source.mode != "RGB"
                 ):
                     raise RuntimeProtocolError("image must be a single-frame RGB PNG matching the specification")
+                with path.open("rb") as encoded:
+                    encoded.seek(8)
+                    while True:
+                        header = encoded.read(8)
+                        if len(header) != 8:
+                            raise RuntimeProtocolError("PNG has no complete end chunk")
+                        length = int.from_bytes(header[:4], "big")
+                        if header[4:] == b"IEND":
+                            if length != 0 or encoded.read(4) != b"\xaeB`\x82" or encoded.read(1):
+                                raise RuntimeProtocolError("PNG has an invalid or incomplete end chunk")
+                            break
+                        encoded.seek(length + 4, 1)
+                source.verify()
+            with closing(Image.open(path, formats=["PNG"])) as source:
                 source.load()
             if self._stop.is_set() or self._shutdown_event.is_set() or guard.is_set():
                 raise RuntimeAdmissionRejected("runtime is stopping or request expired")
