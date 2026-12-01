@@ -267,6 +267,9 @@ def prepare_no_eligible_fallback(
     configuration: ApplicationConfiguration,
     output_specifications: Sequence[ResolvedOutputSpecification | PreparedImageVariantKey],
     *,
+    qr_declarations_by_variant: (
+        Mapping[ResolvedOutputSpecification | PreparedImageVariantKey, Mapping[str, object] | None] | None
+    ) = None,
     on_variant_error: (
         Callable[[ResolvedOutputSpecification | PreparedImageVariantKey, DailyImagePreparationError], None] | None
     ) = None,
@@ -277,6 +280,7 @@ def prepare_no_eligible_fallback(
         LiteraryComposition(quotation=_QUOTATION, attribution=_ATTRIBUTION),
         configuration,
         output_specifications,
+        qr_declarations_by_variant=qr_declarations_by_variant,
         on_variant_error=on_variant_error,
         canonical_cache=canonical_cache,
     )
