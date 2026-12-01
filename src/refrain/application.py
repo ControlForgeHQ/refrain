@@ -709,7 +709,13 @@ def run_application(
         return _local_display_date(wall_clock(), configuration.day_start)
 
     def remember_artifacts(revision: int, recovered: PreparedImageArtifactSet) -> None:
-        nonlocal artifact_revision, artifacts
+        nonlocal artifact_revision, artifacts, publication_pending
+        if (
+            artifact_revision != revision
+            or artifacts is None
+            or set(recovered.variant_keys) - set(artifacts.variant_keys)
+        ):
+            publication_pending = True
         artifact_revision = revision
         artifacts = recovered
 

@@ -848,6 +848,7 @@ class DisplayPublicationCoordinator:
             ):
                 state.successful_identity = operation.identity
                 state.successful_at = self._monotonic_clock()
+                state.preparation_error = None
                 if (
                     state.pending is not None
                     and state.pending.identity == operation.identity
@@ -1248,6 +1249,7 @@ class DisplayPublicationCoordinator:
                                     if (
                                         state.pending is not None
                                         and state.pending.allow_missing
+                                        and state.pending.transient
                                         and state.desired_identity == state.pending.identity
                                     ):
                                         state.preparation_error = "prepared image lost after backend failure"
@@ -1412,6 +1414,7 @@ class DisplayPublicationCoordinator:
                             if (
                                 ready.pending is not None
                                 and ready.pending.allow_missing
+                                and ready.pending.transient
                                 and ready.desired_identity == ready.pending.identity
                             ):
                                 ready.preparation_error = "prepared image lost after backend failure"
@@ -1419,6 +1422,7 @@ class DisplayPublicationCoordinator:
                                 one_shot is None
                                 and presentation is not None
                                 and presentation.allow_missing
+                                and presentation.transient
                                 and ready.pending is None
                                 and ready.desired_identity == presentation.identity
                             ):

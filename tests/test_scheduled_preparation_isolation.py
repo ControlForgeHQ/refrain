@@ -3,21 +3,35 @@ from __future__ import annotations
 import json
 import time
 from random import Random
-from threading import Event, Thread
+from threading import Event, Thread, current_thread
 
 import pytest
 import yaml
+from PIL import Image
 from test_application import Workspace, at, ordinary
 
 import refrain.application as application
+import refrain.display.coordinator as coordinator_module
 import refrain.recovery as recovery
 from refrain import DailyImagePreparationError
+from refrain.config import DisplayBackendConfiguration, DisplayOutputConfiguration
+from refrain.display import DisplayBackendUpdateError
+from refrain.display.coordinator import (
+    DisplayPublicationCoordinator,
+    PublicationOperation,
+    PublicationResult,
+    PublicationStatus,
+)
+from refrain.geometry import ResolvedOutputSpecification
 from refrain.publication_storage import PublicationStorageError, PublicationStore
 from refrain.runtime_control import RuntimeControlClient
 
 
 @pytest.mark.parametrize("failed_first", [False, True])
-def test_scheduled_group_failure_isolated_until_current_stage_recovers(tmp_path, monkeypatch, failed_first):
+@pytest.mark.parametrize("busy_refresh_recovers", [False, True])
+def test_scheduled_group_failure_isolated_until_current_stage_recovers(
+    tmp_path, monkeypatch, failed_first, busy_refresh_recovers
+):
     workspace = Workspace(tmp_path)
     ordinary(workspace)
     config = yaml.safe_load(workspace.config.read_text(encoding="utf-8"))
@@ -36,6 +50,7 @@ def test_scheduled_group_failure_isolated_until_current_stage_recovers(tmp_path,
     publications = PublicationStore.from_configuration(configuration)
     metadata = tmp_path / "control" / "endpoint.json"
     shutdown, wake, failing = Event(), Event(), Event()
+    refresh_can_recover, reject_refresh = Event(), Event()
     failing.set()
     clock = [at(10, 7)]
     errors = []
@@ -50,10 +65,20 @@ def test_scheduled_group_failure_isolated_until_current_stage_recovers(tmp_path,
             super().__init__(*args, **kwargs)
             coordinators.append(self)
 
+        def force_scheduled_publication_with_metadata(self, identity, images, metadata, **kwargs):
+            if reject_refresh.is_set():
+                self._close_images(images)
+                return PublicationOperation(PublicationResult(PublicationStatus.BUSY, {}), done=True)
+            return super().force_scheduled_publication_with_metadata(identity, images, metadata, **kwargs)
+
     def recover_group(state, store, stages, config, keys, **kwargs):
         key = keys[0]
         specification = getattr(key, "output_specification", key)
-        if specification.requested_output_size == (800, 450) and failing.is_set():
+        if (
+            specification.requested_output_size == (800, 450)
+            and failing.is_set()
+            and not (refresh_can_recover.is_set() and current_thread().name == "refrain-control-request")
+        ):
             raise DailyImagePreparationError("controlled group failure")
         return recover(state, store, stages, config, keys, **kwargs)
 
@@ -139,6 +164,11 @@ def test_scheduled_group_failure_isolated_until_current_stage_recovers(tmp_path,
         final = wait_for(lambda: published_stage("healthy", True, True))
         wait_for(lambda: coordinators[0].acknowledgements["healthy"] == (1, 2))
         assert workspace.load().highest_reveal_stage == 2
+        if busy_refresh_recovers:
+            refresh_can_recover.set()
+            reject_refresh.set()
+            assert RuntimeControlClient(metadata).refresh().status.value == "busy"
+            reject_refresh.clear()
         failing.clear()
         wake.set()
         recovered = wait_for(lambda: published_stage("affected", True, True))
@@ -161,3 +191,36 @@ def test_scheduled_group_failure_isolated_until_current_stage_recovers(tmp_path,
         thread.join(30)
         assert not thread.is_alive()
         assert not errors
+
+
+def test_missing_group_retry_does_not_restart_exhausted_backend(monkeypatch):
+    monkeypatch.setattr(coordinator_module, "_MAX_RETRY_ATTEMPTS", 1)
+    first = ResolvedOutputSpecification("16:9", (16, 9))
+    missing = ResolvedOutputSpecification("16:9", (32, 18))
+    outputs = (
+        DisplayOutputConfiguration("failed", first, audience="internal"),
+        DisplayOutputConfiguration("missing", missing, audience="internal"),
+    )
+    attempts = []
+
+    class Backend:
+        def publish(self, destination, image):
+            attempts.append(destination.identifier)
+            raise DisplayBackendUpdateError("controlled backend failure")
+
+        def close(self):
+            pass
+
+    coordinator = DisplayPublicationCoordinator(
+        (DisplayBackendConfiguration("publish", outputs=outputs),), lambda _: Backend()
+    )
+    try:
+        for _ in range(3):
+            coordinator.publish_with_metadata(
+                (1, 0), {first: Image.new("RGB", first.requested_output_size)}, {}, allow_missing=True
+            )
+            coordinator.wait_for_publication((1, 0), timeout=5)
+        assert attempts == ["failed"]
+        assert coordinator.publication_results((1, 0))["failed"] == (False, "controlled backend failure")
+    finally:
+        coordinator.close()
