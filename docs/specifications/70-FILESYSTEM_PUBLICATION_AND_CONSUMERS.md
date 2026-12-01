@@ -259,6 +259,8 @@ A publication root may be a dedicated subtree beneath the directory containing t
 
 Validate the effective publication root and its actual cleanup scope against protected files and directories. Shared ancestry alone does not constitute unsafe overlap. Reject configurations in which publication cleanup could remove, replace, or traverse protected storage.
 
+Inclusion within the standard installation purge scope does not independently make a custom publication root invalid. Publication-root acceptance depends on protected-path separation and safe publication cleanup. Installation purge scope is defined under [Purge](80-INSTALLATION_AND_SERVICE_OPERATION.md#purge).
+
 The standard Linux layout deliberately places `$XDG_STATE_HOME/refrain/publish` inside the standard `$XDG_STATE_HOME/refrain` state directory. This arrangement is valid because publication cleanup is confined to the `publish` subtree, while `state.json`, `publication.json`, and active and rotated global-history files remain outside that subtree.
 
 On Windows, the standard publication and state directories are separate children of the local Refrain operational-data directory. Sharing that parent is valid.

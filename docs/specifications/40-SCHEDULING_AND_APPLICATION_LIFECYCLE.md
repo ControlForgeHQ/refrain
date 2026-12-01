@@ -188,7 +188,7 @@ Normal startup performs the following logical operations:
 4. When a new selection is required, complete content discovery and validation, constructing an effective library from accepted entries.
 5. Commit a new selection when eligible content is available. When the effective library is usable but contains no quotation eligible for the current logical date, use the no-eligible-content fallback defined below without creating a selection.
 6. For a committed selection, recover or construct its content and presentation checkpoints under the established state-first persistence and recovery requirements.
-7. Verify that all required reveal-stage images are available and valid. Reuse compatible complete image sets or regenerate them from the committed selection, completed checkpoint, current applicable configuration, and available resources. Prepare the no-eligible-content fallback independently when applicable.
+7. Verify required reveal-stage images independently by preparation group. Reuse compatible complete image sets or regenerate them from the committed selection, completed checkpoint, current applicable configuration, and available resources. Apply the preparation failure isolation requirements under [Complete stage preparation](50-PRESENTATION_AND_RENDERING.md#complete-stage-preparation). Prepare the no-eligible-content fallback independently when applicable.
 8. Initialize configured display backends independently.
 9. If automatic information-view presentation is enabled, prepare and request publication of the information view.
 10. Observe the bounded information-view startup behavior and transition to daily presentation when its interval expires, or proceed directly when automatic presentation is disabled or cannot be completed.
@@ -247,7 +247,7 @@ At a recognized display-day transition, the application:
 5. Creates and atomically commits the daily selection record, updated repetition history, next selection revision, initial reveal progress, and required scheduling context.
 6. Persists the content-only publication checkpoint, then resolves and persists the complete content-and-presentation checkpoint before destination-specific preparation.
 7. Records the committed selection in global history on a best-effort basis.
-8. Generates or reuses all required compatible reveal-stage images.
+8. Generates or reuses complete compatible reveal-stage sets independently by preparation group, applying the failure isolation requirements under [Complete stage preparation](50-PRESENTATION_AND_RENDERING.md#complete-stage-preparation).
 9. Determines the stage appropriate to the current time.
 10. Independently requests presentation of the corresponding image through each participating backend.
 

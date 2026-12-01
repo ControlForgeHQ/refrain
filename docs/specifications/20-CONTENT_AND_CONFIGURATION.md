@@ -235,13 +235,17 @@ Destination `overrides` are strict. Unknown keys, unsupported values, wrong type
 
 Configured destination geometry, IDs, audience, capacity, storage paths, font declarations, and other expressly strict fields must satisfy their schema constraints before runtime startup.
 
-Validate global literary insets against the design-canvas aspects used by configured destinations.
+Validate global literary insets and decoration-specific insets against the applicable design-canvas aspects of the consuming operation.
 
-Do not reject an otherwise valid configuration solely because its insets would be invalid for an unsupported or unused destination aspect.
+- The resident uses the aspects of all configured destinations.
+- Local viewer presentation generation and completed-publication reconstruction use the requested output aspect, including the named destination's aspect when using destination emulation.
+- Viewer-generated transient publication uses the aspects of the selected destinations discovered from the resident.
 
-When destination configuration introduces an additional aspect, validate the effective global insets for that aspect.
+Do not reject configuration values or exclude decorations solely because their insets would be invalid for an aspect outside the applicable aspect set.
 
-Decoration-specific inset validation uses the same configured-aspect domain, as defined in [Assets](../schemas/ASSETS.md#presentation-insets).
+When the applicable aspect set changes, validate the insets against the resulting set.
+
+Decoration-specific inset constraints are defined in [Assets](../schemas/ASSETS.md#presentation-insets).
 
 ### Diagnostics
 
@@ -267,7 +271,7 @@ A warning must not be silently converted into a successful interpretation of inv
 
 Validation must not rewrite user configuration, content, manifests, or assets.
 
-Automated tests must cover omitted defaults without informational notices, explicitly invalid recoverable values, fatal requirements, strict destination overrides, configured-aspect inset validation, and preservation of authored files.
+Automated tests must cover omitted defaults without informational notices, explicitly invalid recoverable values, fatal requirements, strict destination overrides, inset validation against the applicable aspects of each consuming operation, and preservation of authored files.
 
 ## Resource registries and pool expansion
 
@@ -364,11 +368,9 @@ Source images must satisfy their defined PNG representation, dimension, integrit
 
 Reject invalid required manifest data, unusable source images, and intrinsically invalid layer definitions without excluding unrelated assets.
 
-Validate decoration `presentation_insets` against only the design-canvas aspects used by configured destinations.
+Validate decoration `presentation_insets` against the applicable design-canvas aspects defined under [Configuration acceptance and defaults](#configuration-acceptance-and-defaults).
 
-Exclude a decoration with insets invalid for any configured aspect, with an actionable warning.
-
-Do not reject a decoration merely because its insets would fail for a supported aspect not used by configured destinations.
+Exclude a decoration with insets invalid for any applicable aspect, with an actionable warning.
 
 Canvas-specific transformation validity remains a preparation responsibility when it cannot be established during registration.
 
@@ -473,7 +475,7 @@ Automated tests must cover:
 - Resource registration independent of pool membership.
 - Bundled claims and deterministic custom collisions.
 - Required regular and optional font-face validation.
-- Configured-aspect decoration inset validation.
+- Decoration inset validation against the applicable aspects of each consuming operation.
 - Standalone and packaged background validation.
 - Pool names, category isolation, nested expansion, cycles, and deduplication.
 - Reserved `builtin` membership without implicit insertion.

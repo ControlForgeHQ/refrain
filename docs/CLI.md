@@ -42,7 +42,7 @@ Reset is an interactive destructive operation on the standard per-user installat
 refrain --purge
 ```
 
-Purge is an interactive destructive operation on the standard per-user installation and must be run while Refrain is stopped. Both input and output must be interactive terminals, and the confirmation must be exactly `PURGE REFRAIN` (case-sensitive, with one space between the words and no extra spaces). There is no noninteractive bypass. Cancellation leaves the installation unchanged. Purge includes the standard user assets and publication root but does not follow configured custom paths. Stop any independent consumer that may read publication data before purging it.
+Purge is an interactive destructive operation on the standard per-user installation and must be run while Refrain is stopped. Both input and output must be interactive terminals, and the confirmation must be exactly `PURGE REFRAIN` (case-sensitive, with one space between the words and no extra spaces). There is no noninteractive bypass. Cancellation leaves the installation unchanged. Purge removes everything physically within the standard installation directories, including any custom storage located there. Configured custom paths outside those directories are not followed. Stop any independent consumer that may read publication data before purging it.
 
 `--config PATH` cannot be combined with `--purge`. Successful purge returns `0`; cancellation, a noninteractive terminal, or a reported operation failure returns `1`. Invalid arguments return `2`. See [Purge](specifications/80-INSTALLATION_AND_SERVICE_OPERATION.md#purge) for deletion scope and safety.
 

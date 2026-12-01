@@ -813,6 +813,8 @@ Preparation failures do not invalidate committed literary selection or authorize
 
 A failure in one preparation group must not invalidate otherwise healthy independent groups.
 
+During ordinary scheduled operation, a preparation failure must not prevent destinations belonging to other preparation groups from receiving their required prepared images. Ordinary scheduled delivery to healthy groups must continue independently of recovery of the affected group.
+
 Persist every complete required stage set as disposable cache data using the independent atomic publication requirements under [Cache identity, publication and regeneration](#cache-identity-publication-and-regeneration).
 
 Do not expose incomplete stage sets as valid cached preparations.
