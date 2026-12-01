@@ -686,6 +686,45 @@ def test_final_path_access_failure_preserves_manifest_and_does_not_accumulate(
         assert image.tobytes() == images[0].tobytes()
 
 
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("replace_before_error", [False, True])
+def test_ambiguous_manifest_replacement_reconciles_only_unreferenced_payloads(
+    store, snapshot, images, monkeypatch, existing, replace_before_error
+) -> None:
+    previous = _store_one(store, 1, snapshot, images) if existing else None
+    group = artifacts._group_directory(
+        store.root, 1, DestinationPresentation(), _SPECIFICATION, _checkpoint(1, _committed(snapshot)), None
+    )
+    original_replace = artifacts.os.replace
+
+    def interrupt_manifest(source, target):
+        if Path(target).name == "manifest.json":
+            if replace_before_error:
+                original_replace(source, target)
+            raise OSError("controlled ambiguous manifest replacement")
+        original_replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts.os, "replace", interrupt_manifest)
+        for _ in range(3):
+            with pytest.raises(ArtifactWriteError, match="controlled ambiguous manifest replacement") as failure:
+                _store_one(store, 1, snapshot, images)
+            assert failure.value.published is replace_before_error
+            assert ("complete set published" in str(failure.value)) is replace_before_error
+            payloads = list(group.glob("images-*"))
+            if replace_before_error:
+                current = _load_one(store, 1, snapshot)
+                assert _variant(current).stage_paths[0].parent.parent in payloads
+                store.cleanup(1)
+                assert list(group.glob("images-*")) == [_variant(current).stage_paths[0].parent.parent]
+            elif existing:
+                assert payloads == [_variant(previous).stage_paths[0].parent.parent]
+                assert _load_one(store, 1, snapshot) == previous
+            else:
+                assert not payloads
+                assert not (group / "manifest.json").exists()
+
+
 def test_windows_path_access_error_is_not_a_missing_stage(store, snapshot, images, monkeypatch) -> None:
     result = _store_one(store, 1, snapshot, images)
     path = _variant(result).stage_paths[0]

@@ -846,10 +846,24 @@ class PreparedImageArtifactStore:
         except _ProducerFailure as error:
             raise error.__cause__ from None
         except (OSError, ValueError) as error:
+            uncertain = False
+            if manifest_replace_started and not published:
+                try:
+                    manifest = directory / "manifest.json"
+                    if _exists(manifest):
+                        active_payload = _manifest_payload(directory, revision)
+                        published = active_payload == payload.name
+                        uncertain = active_payload is None
+                except OSError:
+                    uncertain = True
             status = (
                 "complete set published; directory durability unconfirmed; reload before retry"
                 if published
-                else "prior manifest unchanged"
+                else (
+                    "manifest replacement outcome unconfirmed; reload before retry"
+                    if uncertain
+                    else "prior manifest unchanged"
+                )
             )
             raise ArtifactWriteError(
                 f"cannot store prepared images at {directory}: {error}; {status}", published=published
@@ -857,8 +871,17 @@ class PreparedImageArtifactStore:
         finally:
             if temporary_created and temporary.is_dir() and not _is_link(temporary):
                 shutil.rmtree(temporary, ignore_errors=True)
-            if payload_created and not manifest_replace_started:
-                shutil.rmtree(payload, ignore_errors=True)
+            if payload_created and not published:
+                try:
+                    manifest = directory / "manifest.json"
+                    unreferenced = not manifest_replace_started or not _exists(manifest)
+                    if not unreferenced:
+                        active_payload = _manifest_payload(directory, revision)
+                        unreferenced = active_payload is not None and active_payload != payload.name
+                    if unreferenced:
+                        shutil.rmtree(payload, ignore_errors=True)
+                except OSError:
+                    pass
         group_variants = {
             _variant_key(specification, presentation, qr_declaration): variant
             for specification, variant in stored_variants.items()
