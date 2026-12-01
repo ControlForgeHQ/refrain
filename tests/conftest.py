@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import subprocess
 import sys
+import tempfile
 import time as time_module
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -40,6 +41,25 @@ def junction_or_skip():
     def create(link: Path, target: Path) -> None:
         if sys.platform != "win32":
             pytest.skip("Windows junctions are platform-specific")
+        with tempfile.TemporaryDirectory(dir=link.parent) as probe_directory:
+            probe = Path(probe_directory)
+            probe_target = probe / "target"
+            probe_target.mkdir()
+            probe_link = probe / "junction"
+            result = subprocess.run(
+                ["cmd.exe", "/c", "mklink", "/J", str(probe_link), str(probe_target)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode:
+                pytest.skip(
+                    "Windows junction creation is unavailable or denied: "
+                    f"{result.stdout.strip()} {result.stderr.strip()}"
+                )
+            if not probe_link.is_junction():
+                raise AssertionError(f"junction command did not create a junction at {probe_link}")
+            probe_link.rmdir()
         result = subprocess.run(
             ["cmd.exe", "/c", "mklink", "/J", str(link), str(target)],
             capture_output=True,

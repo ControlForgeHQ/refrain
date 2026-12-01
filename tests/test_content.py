@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import os
-import subprocess
 from datetime import date, time
 from pathlib import Path
 from types import SimpleNamespace
@@ -882,23 +881,18 @@ def test_inaccessible_directory_during_traversal_is_reported(tmp_path: Path, mon
 
 
 @pytest.mark.parametrize("kind", ["symlink", "junction"])
-def test_discovery_excludes_redirected_directories(tmp_path: Path, kind: str) -> None:
-    if kind == "junction" and os.name != "nt":
-        pytest.skip("Windows junctions are unavailable on this platform")
+def test_discovery_excludes_redirected_directories(
+    tmp_path: Path, kind: str, symlink_or_skip, junction_or_skip
+) -> None:
     library = tmp_path / "library"
     write_entry(library / "nested" / "ordinary.yaml", entry_data(id="ordinary"))
     outside = tmp_path / "outside"
     write_entry(outside / "hidden.yaml", entry_data(id="hidden"))
     link = library / "redirected"
     if kind == "junction":
-        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True)
-        if result.returncode:
-            pytest.skip(f"junction creation is unavailable: {result.stderr.decode(errors='replace')}")
+        junction_or_skip(link, outside)
     else:
-        try:
-            link.symlink_to(outside, target_is_directory=True)
-        except OSError as error:
-            pytest.skip(f"symlink creation is unavailable: {error}")
+        symlink_or_skip(link, outside, directory=True)
 
     assert [entry.id for entry in load_content_library(library)] == ["ordinary"]
 
