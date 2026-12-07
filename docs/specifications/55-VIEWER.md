@@ -2,7 +2,7 @@
 
 ## Shared construction and state isolation
 
-`refrain-viewer` provides one-shot literary presentation inspection, image export, completed-publication reconstruction, finished-image inspection, destination discovery, and transient publication through the resident runtime.
+`refrain-viewer` provides one-shot literary presentation inspection, background composition inspection, image export, completed-publication reconstruction, finished-image inspection, destination discovery, and transient publication through the resident runtime.
 
 Runtime and viewer presentation generation must use the same content interpretation, artistic preference resolution, fallback, output geometry, QR viability, graphical composition, literary fitting, and rendering operations. Do not implement independent viewer-side selection or rendering rules.
 
@@ -20,7 +20,7 @@ The built-in `@preview` pseudo-entry is viewer-owned fixture content, not part o
 
 The viewer does not read or modify operational state, global history, publication checkpoints, prepared-image caches, or other resident persistence locations. This restriction includes custom and configuration-relative storage locations.
 
-Viewer presentation generation may read the selected configuration, content library, and rendering assets. Finished-image input and destination discovery do not require them.
+Viewer literary presentation generation may read the selected configuration, content library, and rendering assets. Other viewer input modes access only the resources required by their respective contracts.
 
 The viewer never constructs, initializes, closes, or directly accesses a configured display backend in any mode.
 
@@ -52,7 +52,7 @@ The default aspect ratio is `16:10`, with requested dimensions equal to that asp
 
 Ordinary local presentation rendering uses the `internal` audience unless `--audience` selects `external`. The selected audience determines the effective QR payload.
 
-`--render-as` uses the named destination's configured audience and cannot be combined with an explicit `--audience`.
+For literary presentations, a configured destination selected by `--render-as` supplies its configured audience. Built-in rendering profiles retain ordinary local audience selection.
 
 Explicit `--aspect` and `--resolution` values select the viewer's output specification. They use the normal design-canvas, presentation-canvas, and output-image pipeline in [Image spaces and raster geometry](50-PRESENTATION_AND_RENDERING.md#image-spaces-and-raster-geometry).
 
@@ -63,6 +63,17 @@ Viewer preparation validates the selected aspect and all resources actually need
 `--render-as DESTINATION_ID` resolves the named destination from the viewer's effective configuration and uses its declared aspect ratio and requested resolution.
 
 It also applies the destination's defined hardware-independent visual conversion to the completed output image.
+
+Built-in rendering profiles define output specifications and visual conversion independently of configured destinations:
+
+| Profile | Aspect ratio | Requested resolution | Visual conversion |
+|---|---|---|---|
+| `@default` | `16:10` | 3840 × 2400 | Identity |
+| `@spectra6` | `4:3` | 1600 × 1200 | Shared Waveshare conversion |
+
+Built-in rendering profiles do not identify destinations, supply audiences, or require application configuration for output resolution. They do not remove the configuration requirements of literary presentation generation.
+
+Both profiles use the shared design-canvas, presentation-canvas, and output-image geometry pipeline. Apply visual conversion to the completed output image.
 
 `--render-as` is local inspection or export. It does not publish to that destination or require a running resident.
 
@@ -138,6 +149,24 @@ Do not infer a declared presentation aspect from an externally supplied PNG.
 
 Local `--window` inspection is allowed, but `--window` cannot be combined with transient `--push`.
 
+### Background-file input
+
+`--background-file PATH` renders the explicitly supplied background package independently of literary presentation construction.
+
+Use the shared background manifest and source-image validation implementation. Apply the intrinsic asset requirements and package-relative path constraints defined in [Assets](../schemas/ASSETS.md). Installed-resource discovery, identifier collision checks, and pool membership do not apply.
+
+Validate background-level color preference syntax according to the asset schema without resolving those preferences against a configured palette.
+
+Use the shared background transformation and composition implementation to composite the declared layers over paper-white on the selected aspect-specific design canvas. Apply the normal presentation-canvas and output-image geometry pipeline.
+
+Do not render literary content, decorations, QR codes, or layout diagnostics. Do not resolve artistic preferences or construct a literary presentation to render the background.
+
+Do not load application configuration unless `--render-as` selects a configured destination. Use that configuration only to resolve the requested destination's output specification and visual conversion. Do not discover installed content or artistic resources.
+
+Invalid manifests, unusable referenced images, and failed transformations prevent successful rendering. Report actionable diagnostics instead of applying ordinary background fallback.
+
+Use the existing local inspection, export, visual conversion, and resident push workflows. Background-file input has no audience-dependent rendering requirements.
+
 ### Resource and state isolation
 
 Local Refrain-presentation generation uses the selected configuration, its valid content and asset registries, and the shared rendering pipeline.
@@ -159,6 +188,12 @@ Tests must cover:
 - local output defaults, all supported aspects, portrait and square outputs, and mismatched requested resolutions;
 - maximum output dimensions and preallocation rejection;
 - `--render-as` configured destination lookup, exact geometry, and visual conversion;
+- built-in rendering profile selection, exact output geometry, shared visual conversion, ordinary literary audience selection, and unsupported profile selectors;
+- background-file manifest and source-image validation, package path confinement, and independence from installed resource discovery and identifier collisions;
+- background-only composition through the shared graphical pipeline, strict transformation failure handling, and absence of literary presentation elements;
+- configuration-independent background inspection and export, including built-in rendering profiles;
+- configured destination rendering of an explicitly supplied background;
+- rejection of incompatible background-file and rendering-profile argument combinations;
 - local PNG export, default window behavior, and private desktop fitting;
 - `--debug-layout` overlays appearing in viewer-generated diagnostic images, with ordinary rendering output and persistent runtime state unaffected;
 - finished RGB PNG validation, safe decoding, and unchanged source pixels;
@@ -301,7 +336,7 @@ Filesystem publication integration tests must also verify reconstruction from a 
 
 The viewer submits transient complete-image publication requests through the already-running normal Refrain process.
 
-The viewer accepts `--all-day` only with `--push` and transmits the requested hold behavior as part of the transient request. This option is valid for both generated Refrain presentations and finished-image input. The viewer does not maintain destination holds, persist their lifetime, or retain published images after completion. The resident owns hold establishment, expiration, clearing, and scheduled-publication suppression as defined in [All-day transient holds](60-DESTINATIONS_AND_RUNTIME_CONTROL.md#all-day-transient-holds).
+The viewer accepts `--all-day` only with `--push` and transmits the requested hold behavior as part of the transient request. This option is valid for generated literary presentations, background-file input, and finished-image input. The viewer does not maintain destination holds, persist their lifetime, or retain published images after completion. The resident owns hold establishment, expiration, clearing, and scheduled-publication suppression as defined in [All-day transient holds](60-DESTINATIONS_AND_RUNTIME_CONTROL.md#all-day-transient-holds).
 
 It does not access resident backends, construct backend-specific transport operations, or modify the normal desired scheduled presentation.
 
@@ -334,6 +369,8 @@ If `@all` includes any participating destination lacking transient capability, r
 For finished-image input, reject the complete request if the supplied PNG dimensions differ from any selected destination's requested dimensions.
 
 For Refrain-presentation push, select each destination's QR payload using its discovered audience before rendering. Group destinations by compatible output specifications and effective rendering requirements, including QR content, as defined in [Cache identity, publication and regeneration](50-PRESENTATION_AND_RENDERING.md#cache-identity-publication-and-regeneration).
+
+For background-file push, render complete RGB image variants using the discovered destination output specifications. Destinations with identical output specifications may share a variant independently of their configured audiences. Preserve each destination's discovered audience for resident validation.
 
 Each submitted destination association includes the discovered audience for resident validation. The viewer must not substitute another audience after rendering.
 
@@ -400,6 +437,7 @@ Hardware-independent tests using controlled runtime discovery, fake backends, an
 - exact-size finished-image validation for every destination;
 - multiple declared aspects with identical requested dimensions;
 - coherent viewer presentation choices across multiple output specifications;
+- background-file push without viewer configuration, including multiple output specifications and variant sharing across audiences;
 - changed or removed destinations after discovery;
 - metadata preflight rejection before payload transfer;
 - bounded sequential PNG validation and temporary staging;
@@ -415,7 +453,7 @@ Hardware-independent tests using controlled runtime discovery, fake backends, an
 - no changes to authoritative state, publication checkpoints, scheduled cache, or scheduled acknowledgement;
 - completed transient metadata containing no literary or presentation sections;
 - correct resource lifetime and shutdown handling.
-- `--all-day` acceptance only with push, including finished-image pushes;
+- `--all-day` acceptance only with push, including background-file and finished-image pushes;
 - correct forwarding of the all-day request without viewer-owned persistence or image retention;
 - per-destination hold results and truthful reporting of partial publication success.
 

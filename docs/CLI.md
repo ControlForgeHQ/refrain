@@ -113,13 +113,33 @@ The PNG must exactly match the requested output dimensions of every selected des
 
 With `--image`, presentation-generation controls (`--config`, `--entry`, font and face options, font-size bounds, background, decoration, text color, tint, style, `--audience`, `--qr-external`, `--qr-internal`, `--no-qr`, and `--debug-layout`), local geometry and destination controls (`--aspect`, `--resolution`, and `--render-as`), and `--output` are invalid. `--output` does not copy the supplied file. `--window` may be used for local inspection, but cannot be combined with `--push`. The standalone `--list-destinations` operation cannot be combined with `--image`.
 
+### Background-file input
+
+Use `--background-file PATH` to inspect or export the composition of a background package without rendering a literary presentation:
+
+```text
+refrain-viewer --background-file ./handmade-paper/background.yaml
+refrain-viewer --background-file ./handmade-paper/background.yaml --render-as @spectra6 --output preview.png
+refrain-viewer --background-file ./handmade-paper/background.yaml --push epaper
+```
+
+The supplied background manifest and its referenced images must satisfy the applicable [asset schema](schemas/ASSETS.md). The package does not need to be installed or registered in a resource pool.
+
+The viewer renders only the supplied background over paper-white. Invalid manifests, unusable images, and failed transformations produce actionable errors rather than fallback artwork.
+
+Background-file input accepts `--aspect`, `--resolution`, `--render-as`, `--output`, `--window`, `--push`, and `--all-day`, subject to their normal compatibility rules.
+
+Application configuration is loaded only when `--render-as` selects a configured destination. In that case, `--config` may select an alternate configuration. In all other background-file operations, `--config` is invalid.
+
+`--background-file` cannot be combined with `--entry`, `--publication`, `--image`, `--list-destinations`, `--reveal-stage`, `--audience`, or any presentation override.
+
 ### Configuration selection
 
 ```text
 --config PATH
 ```
 
-`--config` selects the application configuration used by the viewer for content, assets, preferences, and presentation rendering. When omitted, the viewer uses the standard Refrain configuration. The selected configuration file must exist and pass validation. Finished-image input and destination discovery do not load it. In push mode, it continues to control these viewer-owned rendering inputs; it never determines or overrides the resident runtime's configured destination topology or output specifications.
+`--config` selects the application configuration used by the viewer for content, assets, preferences, and presentation rendering. When configuration is required and `--config` is omitted, the viewer uses the standard Refrain configuration. The selected configuration file must exist and pass applicable validation. Finished-image input, destination discovery, and background-file input do not load configuration except as specified under their respective input modes. In literary presentation push mode, configuration controls viewer-owned rendering inputs; it never determines or overrides the resident runtime's configured destination topology or output specifications.
 
 ### Destination discovery
 
@@ -246,20 +266,34 @@ Local inspection and export accept these controls:
 | `--aspect ASPECT` | Select a supported presentation aspect: `4:3`, `5:3`, `16:9`, or `16:10`. |
 | `--audience external\|internal` | Select the QR audience for local presentation rendering; default `internal`. |
 | `--resolution WIDTH HEIGHT` | Set requested output width (1–3840) and height (1–2400) in integer pixels. Square and portrait outputs are valid. |
-| `--render-as DESTINATION_ID` | Use a destination's configured output specification and apply its visual post-processing. |
+| `--render-as DESTINATION_ID\|@default\|@spectra6` | Select a configured destination or built-in rendering profile and apply its output specification and visual post-processing. |
 | `--output PATH` | Write the completed output PNG to `PATH`. |
 | `--window` | Open the simple local viewer window. |
 
 When omitted, the aspect defaults to `16:10` and the resolution uses the full design canvas for the selected aspect. The [Image spaces and raster geometry section](specifications/50-PRESENTATION_AND_RENDERING.md#image-spaces-and-raster-geometry) defines the design-canvas, presentation-canvas, and output-image geometry; the CLI does not redefine that pipeline.
 
-`--render-as` resolves the exact destination ID from the viewer's validated configuration, then uses its declared aspect ratio and requested resolution for the normal viewer rendering pipeline. `--render-as` also uses the destination's configured audience for QR selection. An explicit `--audience` cannot be combined with `--render-as`. It applies the destination's visual post-processing to the completed output image before local display or PNG export. For example:
+`--render-as` accepts an exact configured destination identifier or one of the following case-sensitive built-in rendering profiles:
+
+- `@default`: Standard full-resolution RGB output.
+- `@spectra6`: Spectra 6 panel-resolution output with Waveshare palette quantization and dithering.
+
+Built-in profiles do not require a configured destination. Their output specifications are defined under [Local output specification](specifications/55-VIEWER.md#local-output-specification).
+
+A configured destination supplies its declared output specification, visual conversion, and audience. A built-in rendering profile supplies only its output specification and visual conversion. Ordinary literary presentation audience selection remains available with built-in profiles.
+
+For example:
 
 ```text
 refrain-viewer --render-as waveshare-13in3-e --output panel-preview.png
 refrain-viewer --render-as portrait --window
+refrain-viewer --render-as @spectra6 --audience external --output panel-preview.png
 ```
 
-This is local inspection/export only: it does not query the resident runtime, read runtime persistence, or construct configured display backends. `window` and `publish` preserve pixels; `waveshare-13in3-e` previews its panel palette quantization and dithering. The Waveshare PNG retains the resolved palette indices; the viewer creates an RGB copy only for local-window display. `--render-as` is mutually exclusive with `--aspect` and `--resolution`; it cannot be combined with `--image`, `--push`, or standalone `--list-destinations`. Presentation selection and overrides, `--config`, `--output`, and `--window` remain valid. An identifier not present in the selected configuration is rejected. Visual post-processing supports `window`, `publish`, and `waveshare-13in3-e`.
+This is local inspection/export only: it does not query the resident runtime, read runtime persistence, or construct configured display backends. Identity conversion preserves pixels. Waveshare conversion exports the resolved palette indices; the viewer creates an RGB copy only for local-window display.
+
+`--render-as` is mutually exclusive with `--aspect` and `--resolution`. It cannot be combined with `--image`, `--publication`, `--push`, or standalone `--list-destinations`. An explicit `--audience` cannot be combined with a configured destination selector.
+
+Unknown destination identifiers and unsupported built-in rendering profile selectors are errors.
 
 `--output` writes the PNG without opening a window unless `--window` is also supplied. Without `--output`, the normal default behavior opens the simple local viewer window.
 
@@ -275,9 +309,11 @@ The push form is:
 
 ```text
 refrain-viewer [presentation selection and overrides...] --push TARGET [--all-day]
+refrain-viewer --background-file PATH --push TARGET [--all-day]
+refrain-viewer --image PATH --push TARGET [--all-day]
 ```
 
-`--all-day` keeps a successfully pushed image displayed on its destination until the current logical display day ends, unless the hold is cleared earlier. Normal scheduled presentation updates do not replace the image during that period. The option requires `--push` and is supported with both generated presentations and `--image` input.
+`--all-day` keeps a successfully pushed image displayed on its destination until the current logical display day ends, unless the hold is cleared earlier. Normal scheduled presentation updates do not replace the image during that period. The option requires `--push` and is supported with generated literary presentations, background-file input, and finished-image input.
 
 A subsequent successful push without `--all-day` clears the hold for its destination and resumes normal scheduled updates without forcing immediate restoration. An accepted `refrain --refresh` clears all holds and requests the current scheduled presentation. Restarting Refrain also clears all holds.
 
@@ -287,7 +323,7 @@ Rejected requests do not affect existing holds. For partially successful pushes,
 
 If target selection yields no participating destinations, the command fails with an actionable no-target result rather than reporting success.
 
-Push requires a running normal Refrain instance. An unknown or no-longer-configured target is rejected, and an explicitly selected intentionally withdrawn destination is rejected. A directly selected destination that does not support transient publication is rejected before rendering. `--push @all` is likewise rejected before rendering if any participating destination does not support it; it does not omit unsupported or failed destinations, and excludes only those intentionally withdrawn. The viewer renders complete image variants using its selected configuration, content, assets, and presentation overrides, then submits those images to the runtime. `--config` controls the viewer-owned rendering inputs; push obtains all destination topology and output geometry exclusively from the resident runtime.
+Push requires a running normal Refrain instance. An unknown or no-longer-configured target is rejected, and an explicitly selected intentionally withdrawn destination is rejected. A directly selected destination that does not support transient publication is rejected before rendering. `--push @all` is likewise rejected before rendering if any participating destination does not support it; it does not omit unsupported or failed destinations, and excludes only those intentionally withdrawn. The viewer supplies complete image variants according to the selected input mode. Configuration controls viewer-owned rendering inputs where applicable; push obtains all destination topology and output geometry exclusively from the resident runtime.
 
 Generated presentation pushes use each target destination's resident-configured audience for QR selection. `--qr-external` and `--qr-internal` may independently override the corresponding payloads. `--audience` is invalid with `--push`.
 
