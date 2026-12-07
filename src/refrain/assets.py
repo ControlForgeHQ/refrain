@@ -320,7 +320,13 @@ def discover_backgrounds(
                         report(layer_field, "must be a mapping; background excluded", logging.WARNING)
                         invalid = True
                         continue
-                    _unknown_fields(definition, {"image", "method", "slices", "scale", "anchor"}, layer_field, report)
+                    _unknown_fields(
+                        definition, {"image", "method", "opacity", "slices", "scale", "anchor"}, layer_field, report
+                    )
+                    opacity = _parse_layer_opacity(definition, layer_field, "background", report)
+                    if opacity is None:
+                        invalid = True
+                        continue
                     method = definition.get("method", "cover")
                     if not isinstance(method, str) or method not in {"contain", "cover", "nine-slice", "anchor"}:
                         report(
@@ -355,7 +361,9 @@ def discover_backgrounds(
                         )
                         invalid = True
                         continue
-                    layers.append(BackgroundLayerResource(image_path, method, nine_slice, scale, anchor))
+                    layers.append(
+                        BackgroundLayerResource(image_path, method, nine_slice, scale, anchor, opacity=opacity)
+                    )
 
                 if invalid or len(layers) != len(definitions):
                     return
@@ -491,6 +499,14 @@ def _parse_layer_anchor(
     if invalid:
         return None, False
     return LayerAnchor(horizontal, vertical), True
+
+
+def _parse_layer_opacity(definition: dict[str, object], field: str, category: str, report: Report) -> int | None:
+    opacity = definition.get("opacity", 100)
+    if type(opacity) is not int or not 0 <= opacity <= 100:
+        report(f"{field}.opacity", f"must be an integer from 0 through 100; {category} excluded", logging.WARNING)
+        return None
+    return opacity
 
 
 def _parse_layer_transformation(
@@ -642,10 +658,14 @@ def discover_decorations(
                     continue
                 _unknown_fields(
                     definition,
-                    {"image", "method", "slices", "scale", "anchor", "condition", "tintable"},
+                    {"image", "method", "opacity", "slices", "scale", "anchor", "condition", "tintable"},
                     layer_field,
                     report,
                 )
+                opacity = _parse_layer_opacity(definition, layer_field, "decoration", report)
+                if opacity is None:
+                    invalid_layers = True
+                    continue
                 method = definition.get("method", "contain")
                 if not isinstance(method, str) or method not in {"contain", "cover", "nine-slice", "anchor"}:
                     report(
@@ -700,6 +720,7 @@ def discover_decorations(
                         nine_slice=nine_slice,
                         scale=scale,
                         anchor=anchor,
+                        opacity=opacity,
                         condition=condition,
                         tintable=layer_tintable,
                     )

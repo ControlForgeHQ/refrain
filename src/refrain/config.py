@@ -127,6 +127,7 @@ class CompositionLayerResource:
     nine_slice: NineSliceParameters | None = None
     scale: str | None = None
     anchor: LayerAnchor | None = None
+    opacity: int = field(default=100, kw_only=True)
 
 
 @dataclass(frozen=True)

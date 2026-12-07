@@ -10,6 +10,7 @@ import yaml
 from PIL import Image, ImageFont
 from resource_helpers import write_font_bundle
 
+import refrain.preparation as preparation
 from refrain import PresentationInsets, load_application_config
 
 
@@ -66,6 +67,68 @@ def test_discovers_standalone_and_packaged_backgrounds_without_changing_pool(tmp
     assert config.backgrounds["forest"].path is None
     assert config.backgrounds["forest"].layers[0].image == package / "layers" / "forest.png"
     assert config.backgrounds["forest"].layers[0].method == "cover"
+
+
+@pytest.mark.parametrize("category", ["background", "decoration"])
+@pytest.mark.parametrize("opacity", [None, 0, 37, 100])
+def test_layer_opacity_is_registered(tmp_path: Path, caplog, category: str, opacity: int | None) -> None:
+    package = tmp_path / "assets" / f"{category}s" / "example"
+    _write_png(package / "image.png")
+    layer = {"image": "image.png"}
+    if opacity is not None:
+        layer["opacity"] = opacity
+    _write_manifest(package, f"{category}.yaml", {"format": 1, "id": "example", "layers": [layer]})
+
+    config = load_application_config(_write_config(tmp_path / "config.yaml"))
+
+    registry = config.backgrounds if category == "background" else config.decorations
+    assert registry["example"].layers[0].opacity == (100 if opacity is None else opacity)
+    assert ".opacity" not in caplog.text
+
+
+@pytest.mark.parametrize("category", ["background", "decoration"])
+@pytest.mark.parametrize("opacity", [True, False, 0.0, 50.5, "50", None, -1, 101])
+def test_invalid_layer_opacity_excludes_only_its_resource(
+    tmp_path: Path, caplog, category: str, opacity: object
+) -> None:
+    root = tmp_path / "assets" / f"{category}s"
+    for identifier, layer in (
+        ("invalid", {"image": "image.png", "opacity": opacity}),
+        ("valid", {"image": "image.png"}),
+    ):
+        package = root / identifier
+        _write_png(package / "image.png")
+        _write_manifest(package, f"{category}.yaml", {"format": 1, "id": identifier, "layers": [layer]})
+
+    config = load_application_config(_write_config(tmp_path / "config.yaml"))
+
+    registry = config.backgrounds if category == "background" else config.decorations
+    assert "invalid" not in registry
+    assert "valid" in registry
+    assert f"{category}.yaml.layers[0].opacity" in caplog.text
+    assert f"{category} excluded" in caplog.text
+
+
+def test_manifest_opacity_reaches_ordered_background_and_decoration_composition(tmp_path: Path) -> None:
+    for category, mode, color in (
+        ("background", "RGB", (0, 0, 0)),
+        ("decoration", "RGBA", (255, 0, 0, 128)),
+    ):
+        package = tmp_path / "assets" / f"{category}s" / "example"
+        package.mkdir(parents=True)
+        with Image.new(mode, (3, 3), color) as image:
+            image.save(package / "image.png")
+        layer = {"image": "image.png", "opacity": 50}
+        if category == "decoration":
+            layer["tintable"] = False
+        _write_manifest(package, f"{category}.yaml", {"format": 1, "id": "example", "layers": [layer]})
+
+    config = load_application_config(_write_config(tmp_path / "config.yaml"))
+
+    with preparation._generate_daily_background((3, 3), "example", config.backgrounds) as background:
+        assert background.getpixel((1, 1)) == (127, 127, 127)
+        preparation._apply_daily_decoration(background, "example", config.decorations, (0, 0, 255))
+        assert background.getpixel((1, 1)) == (159, 95, 95)
 
 
 @pytest.mark.parametrize(

@@ -49,6 +49,117 @@ def _nine_region_image() -> Image.Image:
     return image
 
 
+@pytest.mark.parametrize("layer_type", [BackgroundLayerResource, DecorationLayerResource])
+@pytest.mark.parametrize("method", ["contain", "cover", "anchor", "nine-slice"])
+@pytest.mark.parametrize(("mode", "source_alpha"), [("RGB", 255), ("RGBA", 128)])
+@pytest.mark.parametrize("opacity", [0, 40, 100])
+def test_layer_opacity_after_each_transformation(
+    layer_type, method: str, mode: str, source_alpha: int, opacity: int
+) -> None:
+    color = (220, 40, 10) if mode == "RGB" else (220, 40, 10, source_alpha)
+    layer = layer_type(
+        Path("/unused.png"),
+        method,
+        nine_slice=NineSliceParameters(1, 1, 1, 1) if method == "nine-slice" else None,
+        scale="none" if method == "anchor" else None,
+        anchor=LayerAnchor("center", "center") if method == "anchor" else None,
+        opacity=opacity,
+    )
+    with Image.new(mode, (4, 4), color) as source, Image.new("RGB", (4, 4), (20, 100, 200)) as background:
+        preparation._compose_layer(background, source, layer)
+        alpha = (source_alpha * opacity + 50) // 100
+        expected = tuple(
+            (foreground * alpha + behind * (255 - alpha) + 127) // 255
+            for foreground, behind in zip((220, 40, 10), (20, 100, 200))
+        )
+        assert background.getpixel((2, 2)) == expected
+
+
+def test_opacity_follows_resampling_without_modifying_source() -> None:
+    layer = BackgroundLayerResource(Path("/unused.png"), "contain", opacity=37)
+    with Image.new("RGBA", (2, 1)) as source, Image.new("RGB", (5, 3), "white") as background:
+        source.putdata([(200, 30, 20, 5), (30, 90, 200, 230)])
+        original = source.tobytes()
+        with preparation.ImageOps.contain(source, background.size, method=Image.Resampling.LANCZOS) as transformed:
+            with transformed.getchannel("A") as alpha:
+                mask = alpha.point([(value * 37 + 50) // 100 for value in range(256)])
+            try:
+                with Image.new("RGB", background.size, "white") as expected:
+                    expected.paste(transformed, (0, (3 - transformed.height) // 2), mask)
+                    preparation._compose_layer(background, source, layer)
+                    assert background.tobytes() == expected.tobytes()
+            finally:
+                mask.close()
+        assert source.tobytes() == original
+
+
+@pytest.mark.parametrize("method", ["contain", "cover", "anchor", "nine-slice"])
+def test_opacity_uses_transformed_alpha_for_each_method(monkeypatch, method: str) -> None:
+    layer = BackgroundLayerResource(
+        Path("/unused.png"),
+        method,
+        nine_slice=NineSliceParameters(1, 1, 1, 1) if method == "nine-slice" else None,
+        scale="horizontal" if method == "anchor" else None,
+        anchor=LayerAnchor("center", "center") if method == "anchor" else None,
+        opacity=37,
+    )
+    regions = []
+    paste = preparation._paste_layer_region
+
+    def capture(background, region, position, opacity=100):
+        regions.append((region.copy(), position))
+        paste(background, region, position, opacity)
+
+    monkeypatch.setattr(preparation, "_paste_layer_region", capture)
+    with Image.new("RGBA", (5, 4)) as source, Image.new("RGB", (8, 6), "white") as actual:
+        source.putdata([(x * 40, y * 50, 180, (x * 37 + y * 29) % 256) for y in range(4) for x in range(5)])
+        preparation._compose_layer(actual, source, layer)
+        with Image.new("RGB", actual.size, "white") as expected:
+            try:
+                for region, position in regions:
+                    with region.getchannel("A") as alpha:
+                        with alpha.point([(value * 37 + 50) // 100 for value in range(256)]) as mask:
+                            expected.paste(region, position, mask)
+                assert actual.tobytes() == expected.tobytes()
+            finally:
+                for region, _ in regions:
+                    region.close()
+
+
+@pytest.mark.parametrize("tintable", [True, False])
+def test_decoration_opacity_combines_with_tint_and_conditional_layers(tmp_path: Path, tintable: bool) -> None:
+    image_path = tmp_path / "art.png"
+    with Image.new("RGBA", (3, 3), (200, 20, 10, 128)) as image:
+        image.save(image_path)
+    layer = DecorationLayerResource(image_path, "contain", condition="qr", tintable=tintable, opacity=50)
+    decoration = DecorationResource("art", (layer,), False)
+    with Image.new("RGB", (3, 3), "white") as background:
+        preparation._apply_daily_decoration(background, "art", {"art": decoration}, (0, 0, 255), qr_available=False)
+        assert background.getpixel((1, 1)) == (255, 255, 255)
+        preparation._apply_daily_decoration(background, "art", {"art": decoration}, (0, 0, 255), qr_available=True)
+        foreground = (0, 0, 255) if tintable else (200, 20, 10)
+        assert background.getpixel((1, 1)) == tuple((value * 64 + 255 * 191 + 127) // 255 for value in foreground)
+
+
+@pytest.mark.parametrize("category", ["background", "decoration"])
+def test_zero_opacity_does_not_hide_transformation_failure(tmp_path: Path, category: str) -> None:
+    image_path = tmp_path / "art.png"
+    with Image.new("RGB", (4, 4), "red") as image:
+        image.save(image_path)
+    params = NineSliceParameters(2, 2, 2, 2)
+    if category == "background":
+        layer = BackgroundLayerResource(image_path, "nine-slice", params, opacity=0)
+        resource = BackgroundResource("art", None, False, (layer,))
+        with pytest.raises(preparation.DailyImagePreparationError):
+            preparation._generate_daily_background((3, 3), "art", {"art": resource}, strict=True)
+    else:
+        layer = DecorationLayerResource(image_path, "nine-slice", params, opacity=0)
+        resource = DecorationResource("art", (layer,), False)
+        with Image.new("RGB", (3, 3), "white") as background:
+            with pytest.raises(preparation.DailyImagePreparationError):
+                preparation._apply_daily_decoration(background, "art", {"art": resource}, strict=True)
+
+
 def test_source_boundaries_remain_source_pixel_distances_with_shared_boundaries() -> None:
     parameters = NineSliceParameters(24, 24, 18, 18)
 

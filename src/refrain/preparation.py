@@ -935,8 +935,20 @@ def _decoration_layer_is_tintable(decoration: DecorationResource, layer: Decorat
     return decoration.tintable and layer.tintable
 
 
-def _paste_layer_region(background: Image.Image, region: Image.Image, position: tuple[int, int]) -> None:
-    if region.mode == "RGBA":
+def _paste_layer_region(
+    background: Image.Image, region: Image.Image, position: tuple[int, int], opacity: int = 100
+) -> None:
+    if opacity != 100:
+        if region.mode == "RGBA":
+            with region.getchannel("A") as alpha:
+                mask = alpha.point([(value * opacity + 50) // 100 for value in range(256)])
+        else:
+            mask = Image.new("L", region.size, (255 * opacity + 50) // 100)
+        try:
+            background.paste(region, position, mask)
+        finally:
+            mask.close()
+    elif region.mode == "RGBA":
         background.paste(region, position, region)
     else:
         background.paste(region, position)
@@ -954,12 +966,12 @@ def _compose_layer(
                 (background.width - contained.width) // 2,
                 (background.height - contained.height) // 2,
             )
-            _paste_layer_region(background, contained, position)
+            _paste_layer_region(background, contained, position, getattr(layer, "opacity", 100))
         finally:
             contained.close()
         return None
     if layer.method == "cover":
-        _compose_cover(background, source)
+        _compose_cover(background, source, getattr(layer, "opacity", 100))
         return None
     if layer.method == "anchor":
         _compose_anchor(background, source, layer)
@@ -997,7 +1009,8 @@ def _compose_anchor(
     try:
         if horizontal_position is None or vertical_position is None:
             raise ValueError("anchor position is invalid")
-        _paste_layer_region(background, scaled, (horizontal_position, vertical_position))
+        opacity = getattr(layer, "opacity", 100)
+        _paste_layer_region(background, scaled, (horizontal_position, vertical_position), opacity)
     finally:
         if scaled is not source:
             scaled.close()
@@ -1007,9 +1020,9 @@ def _rounded_fraction(value: Fraction) -> int:
     return (2 * value.numerator + value.denominator) // (2 * value.denominator)
 
 
-def _compose_cover(background: Image.Image, source: Image.Image) -> None:
+def _compose_cover(background: Image.Image, source: Image.Image, opacity: int = 100) -> None:
     if source.size == background.size:
-        _paste_layer_region(background, source, (0, 0))
+        _paste_layer_region(background, source, (0, 0), opacity)
         return
 
     scale = max(Fraction(background.width, source.width), Fraction(background.height, source.height))
@@ -1025,11 +1038,11 @@ def _compose_cover(background: Image.Image, source: Image.Image) -> None:
         if left or top:
             covered = scaled.crop((left, top, left + background.width, top + background.height))
             try:
-                _paste_layer_region(background, covered, (0, 0))
+                _paste_layer_region(background, covered, (0, 0), opacity)
             finally:
                 covered.close()
         else:
-            _paste_layer_region(background, scaled, (0, 0))
+            _paste_layer_region(background, scaled, (0, 0), opacity)
     finally:
         if scaled is not source:
             scaled.close()
@@ -1191,7 +1204,7 @@ def _compose_nine_slice(
         if transformed is None:
             continue
         try:
-            _paste_layer_region(background, transformed, (dest_x, dest_y))
+            _paste_layer_region(background, transformed, (dest_x, dest_y), getattr(layer, "opacity", 100))
         finally:
             transformed.close()
     return (
