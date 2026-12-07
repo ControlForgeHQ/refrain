@@ -13,9 +13,11 @@ from typing import BinaryIO, Mapping, Sequence
 
 from PIL import Image, ImageOps
 
+from .assets import load_background_manifest
 from .config import (
     ApplicationConfiguration,
     ApplicationConfigurationError,
+    DisplayBackendConfiguration,
     load_application_config,
 )
 from .content import (
@@ -42,6 +44,7 @@ from .preparation import (
     DailyImagePreparationError,
     PresentationOverrides,
     prepare_daily_images,
+    render_background_file,
     resolve_canonical_presentation,
 )
 from .presentation import build_presentation_snapshot
@@ -85,6 +88,10 @@ _PREVIEW_ENTRY = ContentEntry(
     attribution="Refrain Preview",
 )
 _DEFAULT_SELECTOR = ("@preview", 2)
+_RENDER_PROFILES = {
+    "@default": ("window", ResolvedOutputSpecification("16:10", (3840, 2400))),
+    "@spectra6": ("waveshare-13in3-e", ResolvedOutputSpecification("4:3", (1600, 1200))),
+}
 
 
 class ViewerError(Exception):
@@ -492,7 +499,13 @@ def _resolve_render_destination(
     configuration: ApplicationConfiguration,
     identifier: str,
 ) -> tuple[str, ResolvedOutputSpecification, str]:
-    for backend in configuration.display_backends:
+    return _resolve_destination_from_backends(configuration.display_backends, identifier)
+
+
+def _resolve_destination_from_backends(
+    backends: Sequence[DisplayBackendConfiguration], identifier: str
+) -> tuple[str, ResolvedOutputSpecification, str]:
+    for backend in backends:
         for destination in backend.outputs:
             if destination.identifier == identifier:
                 return backend.type, destination.output_specification, destination.audience
@@ -593,9 +606,11 @@ def run_viewer(
     if render_as is not None:
         if aspect is not None or resolution is not None:
             raise ViewerError("--render-as cannot be combined with --aspect or --resolution")
-        if audience is not None:
+        if audience is not None and render_as not in _RENDER_PROFILES:
             raise ViewerError("--render-as cannot be combined with --audience")
-        specification = None
+        if render_as.startswith("@") and render_as not in _RENDER_PROFILES:
+            raise ViewerError(f"unsupported rendering profile {render_as!r}")
+        specification = _RENDER_PROFILES[render_as][1] if render_as in _RENDER_PROFILES else None
     else:
         specification = _output_specification("16:10" if aspect is None else aspect, resolution)
     if config_file is None:
@@ -614,14 +629,16 @@ def run_viewer(
             config_path,
             **(
                 {"presentation_destination": render_as}
-                if render_as is not None
+                if render_as is not None and render_as not in _RENDER_PROFILES
                 else {"presentation_aspects": (specification.aspect_ratio,)}
             ),
         )
     except ApplicationConfigurationError as error:
         raise ViewerError(f"application configuration is invalid: {error}") from error
 
-    if render_as is not None:
+    if render_as in _RENDER_PROFILES:
+        destination_type, specification = _RENDER_PROFILES[render_as]
+    elif render_as is not None:
         destination_type, specification, audience = _resolve_render_destination(configuration, render_as)
     else:
         destination_type = None
@@ -638,6 +655,59 @@ def run_viewer(
         current_time=current_time,
     )
     try:
+        if output is not None:
+            try:
+                image.save(output, format="PNG")
+            except OSError as error:
+                raise ViewerError(f"cannot write PNG output {str(output)!r}: {error}") from error
+        if window or output is None:
+            show_preview_window(image)
+    finally:
+        image.close()
+
+
+def run_background_viewer(
+    background_file: str | Path,
+    *,
+    config_file: str | Path | None = None,
+    aspect: str | None = None,
+    resolution: tuple[int, int] | None = None,
+    render_as: str | None = None,
+    output: str | Path | None = None,
+    window: bool = False,
+) -> None:
+    """Render a background package without selecting literary resources."""
+    destination_type = None
+    if render_as in _RENDER_PROFILES:
+        destination_type, specification = _RENDER_PROFILES[render_as]
+    elif render_as is not None:
+        if render_as.startswith("@"):
+            raise ViewerError(f"unsupported rendering profile {render_as!r}")
+        if config_file is None:
+            config_file = resolve_application_paths().config_file
+        from .config import load_destination_config
+
+        try:
+            backends = load_destination_config(Path(config_file).absolute())
+        except ApplicationConfigurationError as error:
+            raise ViewerError(f"application configuration is invalid: {error}") from error
+        destination_type, specification, _audience = _resolve_destination_from_backends(backends, render_as)
+    else:
+        specification = _output_specification(aspect or "16:10", resolution)
+    try:
+        resource = load_background_manifest(background_file)
+        image = render_background_file(resource, specification)
+    except (ValueError, DailyImagePreparationError) as error:
+        raise ViewerError(f"cannot render background {str(background_file)!r}: {error}") from error
+    try:
+        if destination_type is not None:
+            try:
+                processed = post_process_destination_image(destination_type, image)
+            except (TypeError, ValueError) as error:
+                raise ViewerError(f"cannot post-process background: {error}") from error
+            if processed is not image:
+                image.close()
+                image = processed
         if output is not None:
             try:
                 image.save(output, format="PNG")
@@ -869,6 +939,7 @@ def _run_push(
     overrides: PresentationOverrides,
     debug_layout: bool,
     image_path: str | Path | None = None,
+    background_file: str | Path | None = None,
     qr_overrides: Mapping[str, str | None] | None = None,
     all_day: bool = False,
 ) -> int:
@@ -921,6 +992,22 @@ def _run_push(
                 finished_image.close()
                 return 1
         images = {str(destination["identifier"]): finished_image for destination in selected}
+    elif background_file is not None:
+        images = {}
+        variants: dict[ResolvedOutputSpecification, Image.Image] = {}
+        print("Preparing background variants for push.", flush=True)
+        try:
+            resource = load_background_manifest(background_file)
+            for destination in selected:
+                specification = destination["output_specification"]
+                if specification not in variants:
+                    variants[specification] = render_background_file(resource, specification)
+                images[str(destination["identifier"])] = variants[specification]
+        except (ValueError, DailyImagePreparationError) as error:
+            for image in variants.values():
+                image.close()
+            print(f"refrain-viewer: cannot render background {str(background_file)!r}: {error}", file=sys.stderr)
+            return 1
     else:
         config_path = Path(config_file if config_file is not None else paths.config_file).absolute()
         if not config_path.is_file():
@@ -1033,6 +1120,7 @@ def _validate_discovery_arguments(parser: argparse.ArgumentParser, arguments: ar
         ("--debug-layout", arguments.debug_layout),
         ("--push", arguments.push),
         ("--image", arguments.image),
+        ("--background-file", arguments.background_file),
         ("--publication", arguments.publication),
     ):
         if value is not None and value is not False:
@@ -1085,7 +1173,7 @@ def _validate_render_as_arguments(parser: argparse.ArgumentParser, arguments: ar
         for option, value in (
             ("--aspect", arguments.aspect),
             ("--resolution", arguments.resolution),
-            ("--audience", arguments.audience),
+            ("--audience", arguments.audience if arguments.render_as not in _RENDER_PROFILES else None),
         )
         if value is not None
     ]
@@ -1115,6 +1203,7 @@ def _validate_image_arguments(parser: argparse.ArgumentParser, arguments: argpar
         ("--qr-internal", arguments.qr_internal),
         ("--audience", arguments.audience),
         ("--publication", arguments.publication),
+        ("--background-file", arguments.background_file),
         ("--aspect", arguments.aspect),
         ("--resolution", arguments.resolution),
         ("--render-as", arguments.render_as),
@@ -1127,12 +1216,49 @@ def _validate_image_arguments(parser: argparse.ArgumentParser, arguments: argpar
         parser.error("--image is incompatible with " + ", ".join(conflicts))
 
 
+def _validate_background_arguments(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> None:
+    conflicts = [
+        option
+        for option, value in (
+            ("--entry", arguments.entry),
+            ("--publication", arguments.publication),
+            ("--image", arguments.image),
+            ("--list-destinations", arguments.list_destinations),
+            ("--reveal-stage", arguments.reveal_stage),
+            ("--audience", arguments.audience),
+            ("--font", arguments.font),
+            ("--quotation-face", arguments.quotation_face),
+            ("--source-face", arguments.source_face),
+            ("--attribution-face", arguments.attribution_face),
+            ("--min-font-size", arguments.min_font_size),
+            ("--max-font-size", arguments.max_font_size),
+            ("--background", arguments.background),
+            ("--decoration", arguments.decoration),
+            ("--text-color", arguments.text_color),
+            ("--tint", arguments.tint),
+            ("--style", arguments.style),
+            ("--no-qr", arguments.no_qr),
+            ("--qr-external", arguments.qr_external),
+            ("--qr-internal", arguments.qr_internal),
+            ("--debug-layout", arguments.debug_layout),
+            (
+                "--config",
+                arguments.config if arguments.render_as is None or arguments.render_as.startswith("@") else None,
+            ),
+        )
+        if value is not None and value is not False
+    ]
+    if conflicts:
+        parser.error("--background-file is incompatible with " + ", ".join(conflicts))
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="refrain-viewer",
-        description="Inspect a Refrain presentation or a supplied finished PNG.",
+        description="Inspect a Refrain presentation, background package, or supplied finished PNG.",
     )
     parser.add_argument("--image", type=Path, metavar="PATH", help="inspect or publish a finished RGB PNG unchanged")
+    parser.add_argument("--background-file", type=Path, metavar="PATH", help="inspect or publish a background package")
     parser.add_argument(
         "--publication",
         type=Path,
@@ -1171,8 +1297,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--resolution", nargs=2, type=int, metavar=("WIDTH", "HEIGHT"))
     parser.add_argument(
         "--render-as",
-        metavar="DESTINATION_ID",
-        help="render and post-process as a destination in the selected configuration",
+        metavar="DESTINATION_ID|@default|@spectra6",
+        help="render and post-process as a configured destination or built-in profile",
     )
     parser.add_argument("--output", type=Path, metavar="PATH")
     parser.add_argument("--window", action="store_true", help="also open a simple display-only viewer window")
@@ -1198,6 +1324,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--all-day requires --push")
     if arguments.no_qr and (arguments.qr_external is not None or arguments.qr_internal is not None):
         parser.error("--no-qr cannot be combined with --qr-external or --qr-internal")
+    if arguments.background_file is not None:
+        _validate_background_arguments(parser, arguments)
     if arguments.publication is not None:
         _validate_publication_arguments(parser, arguments)
     if arguments.list_destinations:
@@ -1209,8 +1337,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         _validate_push_arguments(parser, arguments)
     if arguments.render_as is not None:
         _validate_render_as_arguments(parser, arguments)
+        if arguments.render_as.startswith("@") and arguments.render_as not in _RENDER_PROFILES:
+            parser.error(f"unsupported rendering profile {arguments.render_as!r}")
     if arguments.reveal_stage is not None and arguments.entry is None:
         parser.error("--reveal-stage requires an explicit --entry")
+
+    if arguments.background_file is not None:
+        if arguments.push is not None:
+            return _run_push(
+                arguments.push,
+                config_file=None,
+                selector=_DEFAULT_SELECTOR,
+                overrides=PresentationOverrides(),
+                debug_layout=False,
+                background_file=arguments.background_file,
+                all_day=arguments.all_day,
+            )
+        try:
+            run_background_viewer(
+                arguments.background_file,
+                config_file=arguments.config,
+                aspect=arguments.aspect,
+                resolution=None if arguments.resolution is None else tuple(arguments.resolution),
+                render_as=arguments.render_as,
+                output=arguments.output,
+                window=arguments.window,
+            )
+        except (ApplicationPathError, ViewerError, DailyImagePreparationError) as error:
+            print(f"refrain-viewer: {error}", file=sys.stderr)
+            return 1
+        return 0
 
     if arguments.image is not None:
         if arguments.push is not None:

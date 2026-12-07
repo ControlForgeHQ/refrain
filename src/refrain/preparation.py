@@ -805,6 +805,21 @@ def _resolve_decoration_tint(
     return color
 
 
+def _compose_background_resource(base: Image.Image, resource: BackgroundResource) -> None:
+    if resource.layers:
+        for index, layer in enumerate(resource.layers, start=1):
+            try:
+                with load_composition_layer_image(layer) as image:
+                    _compose_layer(base, image, layer)
+            except Exception as error:
+                raise ValueError(f"layer {index} ({layer.image}) is unavailable or unusable: {error}") from error
+    elif resource.path is not None:
+        with load_background_image(resource) as image:
+            _compose_layer(base, image, CompositionLayerResource(resource.path, "cover"))
+    else:
+        raise ValueError("background has neither a standalone image nor any layers")
+
+
 def _generate_daily_background(
     design_canvas_size: tuple[int, int],
     identifier: str,
@@ -825,18 +840,7 @@ def _generate_daily_background(
             on_fallback()
         return base
     try:
-        if resource.layers:
-            for index, layer in enumerate(resource.layers, start=1):
-                try:
-                    with load_composition_layer_image(layer) as image:
-                        _compose_layer(base, image, layer)
-                except Exception as error:
-                    raise ValueError(f"layer {index} ({layer.image}) is unavailable or unusable: {error}") from error
-        elif resource.path is not None:
-            with load_background_image(resource) as image:
-                _compose_layer(base, image, CompositionLayerResource(resource.path, "cover"))
-        else:
-            raise ValueError("background has neither a standalone image nor any layers")
+        _compose_background_resource(base, resource)
     except Exception as error:
         if strict:
             base.close()
@@ -853,6 +857,28 @@ def _generate_daily_background(
             on_fallback()
         return Image.new("RGB", design_canvas_size, _BACKGROUND_COLOR)
     return base
+
+
+def render_background_file(
+    resource: BackgroundResource, output_specification: ResolvedOutputSpecification
+) -> Image.Image:
+    """Render a validated background into a caller-owned RGB image, without fallback."""
+    if not isinstance(resource, BackgroundResource):
+        raise DailyImagePreparationError("background must be a validated BackgroundResource")
+    if not isinstance(output_specification, ResolvedOutputSpecification):
+        raise DailyImagePreparationError("output specification must be a ResolvedOutputSpecification")
+    geometry = resolve_presentation_geometry(output_specification, PresentationInsets(0, 0, 0, 0))
+    image = Image.new("RGB", geometry.design_canvas_size, _BACKGROUND_COLOR)
+    try:
+        _compose_background_resource(image, resource)
+        image = _scale_design_composition_to_presentation(image, geometry.presentation_canvas_size)
+        image = _resize_presentation_to_output(image, geometry.requested_output_size)
+    except Exception as error:
+        image.close()
+        raise DailyImagePreparationError(
+            f"background {resource.identifier!r} ({resource.manifest or resource.path}) cannot be rendered: {error}"
+        ) from error
+    return image
 
 
 def _apply_daily_decoration(
@@ -2196,6 +2222,7 @@ __all__ = [
     "PreparationDiagnostics",
     "PresentationOverrides",
     "ResolvedPresentation",
+    "render_background_file",
     "resolve_canonical_presentation",
     "prepare_daily_images",
 ]
