@@ -117,9 +117,9 @@ A packaged background contains `background.yaml` and its referenced PNG files.
 | `text_color` | Color preference | No | No preference. |
 | `decoration_color` | Color preference | No | No preference. |
 
-Each background layer supports `image`, `method`, `slices`, `scale`, and `anchor` as defined under [Image layers](#image-layers). Its default method is `cover`. Background layers do not support decoration conditions or tinting.
+Each background layer supports `image`, `method`, `opacity`, `slices`, `scale`, and `anchor` as defined under [Image layers](#image-layers). Its default method is `cover`. Background layers do not support decoration conditions or tinting.
 
-Background color preferences do not recolor background artwork. Layers retain their source alpha and composite in declaration order over paper-white. A recognized package prevents its internal PNGs from being independently discovered as standalone backgrounds.
+Background color preferences do not recolor background artwork. Layers composite in declaration order over paper-white. A recognized package prevents its internal PNGs from being independently discovered as standalone backgrounds.
 
 A top-level `image` field invalidates a background manifest. Required artwork belongs in the nonempty `layers` sequence.
 
@@ -218,12 +218,13 @@ Effective availability also requires sufficient presentation-canvas pixels. Avai
 
 ## Image layers
 
-Both packaged backgrounds and decorations use nonempty, ordered layer sequences. Each referenced source must be a readable, single-frame RGB or RGBA PNG with positive dimensions. Other image formats and modes are unsupported. RGBA transparency is preserved.
+Both packaged backgrounds and decorations use nonempty, ordered layer sequences. Each referenced source must be a readable, single-frame RGB or RGBA PNG with positive dimensions. Other image formats and modes are unsupported.
 
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `image` | Package-relative PNG path | Yes | None. |
 | `method` | `contain`, `cover`, `nine-slice`, or `anchor` | No | Background: `cover`; decoration: `contain`. |
+| `opacity` | Integer percentage from `0` through `100` | No | `100`. |
 | `slices` | Nine-slice mapping | For `nine-slice` only | None. |
 | `scale` | `horizontal`, `vertical`, or `none` | For `anchor` only | None. |
 | `anchor` | Complete two-axis anchor mapping | For `anchor` only | None. |
@@ -231,6 +232,8 @@ Both packaged backgrounds and decorations use nonempty, ordered layer sequences.
 | `tintable` | Boolean | Decoration only; optional | `true`. |
 
 Values are case-sensitive. Layers composite in declaration order. All decoration artwork is behind literary text and QR; no foreground phase or arbitrary z-index is defined.
+
+`opacity` applies to both background and decoration layers. Booleans, floating-point values, strings, null, and integers outside the permitted range are invalid. Invalid opacity excludes the containing resource. Opacity application follows [Graphical layers and transformations](../specifications/50-PRESENTATION_AND_RENDERING.md#graphical-layers-and-transformations).
 
 Full-canvas artwork should use the 3840 × 2400 reference-quality authoring size. Smaller PNGs are accepted but may lose sharpness when enlarged. Source dimensions do not establish an alternate reference coordinate system.
 
@@ -354,6 +357,7 @@ layers:
     method: cover
   - image: vignette.png
     method: nine-slice
+    opacity: 40
     slices:
       left: 96
       right: 96
@@ -396,6 +400,7 @@ qr_from_bottom: 20
 layers:
   - image: border.png
     method: nine-slice
+    opacity: 75
     slices:
       left: 96
       right: 96
@@ -406,6 +411,7 @@ layers:
     condition: always
   - image: accent.png
     method: anchor
+    opacity: 50
     scale: none
     anchor:
       horizontal: left

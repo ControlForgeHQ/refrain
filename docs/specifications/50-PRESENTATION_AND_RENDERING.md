@@ -492,7 +492,7 @@ Packaged background layers support `contain`, `cover`, `nine-slice`, and `anchor
 
 Background layers do not have decoration conditions, tintability, or other decoration-specific metadata.
 
-Decorations contain an ordered sequence of PNG layers. Each layer has its source image, optional method, method-specific parameters, optional QR-presence condition, and optional tintability metadata.
+Decorations contain an ordered sequence of PNG layers. Each layer has its source image, optional method, method-specific parameters, optional opacity, optional QR-presence condition, and optional tintability metadata.
 
 The omitted decoration-layer `method` defaults to `contain`.
 
@@ -530,7 +530,13 @@ Edge tiling is unsupported.
 
 For example, 20-pixel slices on a 1920 × 1200 source applied to a 3840 × 2400 design canvas preserve four 20 × 20 corners, top and bottom edge destinations of 3800 × 20, left and right edge destinations of 20 × 2360, and a 3800 × 2360 center.
 
-Preserve source alpha through scaling and composition.
+Preserve source alpha through geometric transformations and tinting. Treat RGB source pixels as fully opaque.
+
+For each eligible background or decoration layer, apply its configured opacity after geometric transformation and any applicable tinting, before alpha composition. Multiply each resulting alpha value by the opacity percentage divided by 100 without modifying RGB values.
+
+An opacity of 100 preserves the resulting alpha. An opacity of 0 makes the layer fully transparent.
+
+Opacity does not change layer eligibility, resource validation, transformation validity, or failure handling.
 
 Source image dimensions need not match the design canvas or finished output. High-resolution artwork at 3840 × 2400 is preferred for full-canvas layers, but smaller sources may be enlarged at the cost of visual sharpness.
 
@@ -588,6 +594,7 @@ Tests must cover:
 - standalone centered-cover backgrounds;
 - `contain`, `cover`, `nine-slice`, and `anchor` across background and decoration layers;
 - source images larger and smaller than the canvas, odd dimensions, transparency, and deterministic scaling;
+- background and decoration layer opacity, including omitted opacity, boundary and intermediate values, RGB and RGBA sources, invalid opacity, interaction with geometric transformations and tinting, and unchanged layer eligibility and failure handling;
 - source-pixel slice preservation, exact boundaries, edge stretching, centered edge cropping, and invalid crop destinations;
 - every anchor alignment, scaling axis, native-size placement, clipping, and aspect preservation;
 - supported configured and viewer-selected aspects without requiring unused-aspect runtime acceptance;
