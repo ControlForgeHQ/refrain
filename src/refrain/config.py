@@ -1070,6 +1070,57 @@ def _load_layer_image(path: Union[Path, Traversable], category: str) -> Image.Im
         return image
 
 
+def _load_configuration_document(
+    file: Path,
+    report: Callable[..., None],
+    finish_diagnostics: Callable[[], None],
+) -> dict[str, object]:
+    try:
+        contents = file.read_text(encoding="utf-8")
+        data = load_yaml(contents, allow_non_string_keys=True)
+    except (OSError, UnicodeError) as error:
+        message = f"cannot read UTF-8 YAML file: {error}"
+        report("$", message, logging.ERROR)
+        finish_diagnostics()
+        raise ApplicationConfigurationError((ConfigurationDiagnostic(file, "$", message),)) from error
+    except yaml.YAMLError as error:
+        location = yaml_error_location(error)
+        prefix = f"{location}: " if location else ""
+        message = f"invalid or unsupported YAML: {prefix}{error}"
+        report("$", message, logging.ERROR)
+        finish_diagnostics()
+        raise ApplicationConfigurationError((ConfigurationDiagnostic(file, "$", message),)) from error
+
+    if not isinstance(data, dict):
+        message = "must contain one top-level mapping"
+        report("$", message, logging.ERROR)
+        finish_diagnostics()
+        raise ApplicationConfigurationError((ConfigurationDiagnostic(file, "$", message),))
+    return data
+
+
+def load_destination_config(path: Union[str, Path]) -> tuple[DisplayBackendConfiguration, ...]:
+    """Load destination declarations without discovering content or artistic resources."""
+    file = Path(path).absolute()
+    diagnostics: list[ConfigurationDiagnostic] = []
+
+    def report(field: str, message: str, severity: int = logging.WARNING) -> None:
+        diagnostics.append(ConfigurationDiagnostic(file=file, field=field, message=message, severity=severity))
+
+    def finish_diagnostics() -> None:
+        for diagnostic in diagnostics:
+            if diagnostic.severity >= logging.WARNING:
+                _LOGGER.log(diagnostic.severity, "%s", diagnostic)
+
+    data = _load_configuration_document(file, report, finish_diagnostics)
+    destinations = _parse_destinations(data, report)
+    finish_diagnostics()
+    errors = tuple(diagnostic for diagnostic in diagnostics if diagnostic.severity >= logging.ERROR)
+    if errors:
+        raise ApplicationConfigurationError(errors)
+    return destinations
+
+
 def load_application_config(
     config_file: Union[str, Path],
     *,
@@ -1101,24 +1152,7 @@ def load_application_config(
             if diagnostic.severity >= logging.WARNING:
                 _LOGGER.log(diagnostic.severity, "%s", diagnostic)
 
-    try:
-        contents = file.read_text(encoding="utf-8")
-        data = load_yaml(contents, allow_non_string_keys=True)
-    except (OSError, UnicodeError) as error:
-        report("$", f"cannot read UTF-8 YAML file: {error}", logging.ERROR)
-        finish_diagnostics()
-        raise ApplicationConfigurationError(tuple(fatal_diagnostics)) from error
-    except yaml.YAMLError as error:
-        location = yaml_error_location(error)
-        prefix = f"{location}: " if location else ""
-        report("$", f"invalid or unsupported YAML: {prefix}{error}", logging.ERROR)
-        finish_diagnostics()
-        raise ApplicationConfigurationError(tuple(fatal_diagnostics)) from error
-
-    if not isinstance(data, dict):
-        report("$", "must contain one top-level mapping", logging.ERROR)
-        finish_diagnostics()
-        raise ApplicationConfigurationError(tuple(fatal_diagnostics))
+    data = _load_configuration_document(file, report, finish_diagnostics)
 
     palette = _parse_palette(data, report)
 

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping
 from importlib.resources.abc import Traversable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import yaml
 from PIL import Image, ImageFont
@@ -17,9 +17,13 @@ from PIL import Image, ImageFont
 from ._filesystem import is_redirected
 from ._yaml import load_yaml
 
+if TYPE_CHECKING:
+    from .config import BackgroundResource
+
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z", re.ASCII)
 _FONT_ROLES = {"quotation", "source", "attribution"}
 _MAX_SOURCE_IMAGE_PIXELS = 36_864_000
+_LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 AssetPath = Path | Traversable
 Report = Callable[[str, str, int], None]
@@ -58,23 +62,33 @@ def parse_font_faces(value: object, field: str, report: Report) -> Mapping[str, 
 
 def _parse_palette_preference(value: object, field: str, report: Report) -> tuple[str, ...] | None:
     if isinstance(value, str):
-        if value:
-            return (value,)
-        report(field, "must be a palette identifier or nonempty sequence of identifiers; preference is ignored")
-        return None
-    if not isinstance(value, list) or not value:
-        report(field, "must be a palette identifier or nonempty sequence of identifiers; preference is ignored")
+        values = [value]
+        scalar = True
+    elif isinstance(value, list) and value:
+        values = value
+        scalar = False
+    else:
+        report(
+            field,
+            "must be a palette identifier or nonempty sequence of identifiers; preference is ignored",
+            logging.WARNING,
+        )
         return None
     result: list[str] = []
-    for index, identifier in enumerate(value):
-        if isinstance(identifier, str):
-            result.append(identifier)
-        else:
+    for index, identifier in enumerate(values):
+        valid = (
+            isinstance(identifier, str)
+            and identifier != "none"
+            and (valid_identifier(identifier) or (identifier.startswith("@") and valid_identifier(identifier[1:])))
+        )
+        if not valid:
             report(
-                f"{field}[{index}]",
-                "must be a palette identifier; this preference member is ignored",
+                field if scalar else f"{field}[{index}]",
+                "must be a palette identifier or pool reference; this preference member is ignored",
                 logging.WARNING,
             )
+        elif identifier not in result:
+            result.append(identifier)
     return tuple(result) or None
 
 
@@ -259,12 +273,121 @@ def _register_candidates(
     return result
 
 
+def _parse_background_manifest(
+    directory: AssetPath, manifest: AssetPath, data: dict[str, object], is_bundled: bool, report: Report
+) -> object | None:
+    from .config import BackgroundLayerResource, BackgroundResource
+
+    field = str(manifest)
+    identifier = data.get("id")
+    _unknown_fields(data, {"format", "id", "layers", "text_color", "decoration_color"}, field, report)
+    invalid = False
+    if "image" in data:
+        report(
+            f"{field}.image", "is obsolete; packaged backgrounds require a nonempty layers sequence", logging.WARNING
+        )
+        invalid = True
+    if type(data.get("format")) is not int or data.get("format") != 1:
+        report(
+            f"{field}.format", "must be the supported integer manifest version 1; background excluded", logging.WARNING
+        )
+        invalid = True
+    if not valid_identifier(identifier):
+        report(f"{field}.id", "must be a nonempty ASCII identifier; background excluded", logging.WARNING)
+        invalid = True
+    elif identifier == "none":
+        report(f"{field}.id", "reserved identifier 'none' cannot be registered; background excluded", logging.WARNING)
+        invalid = True
+    definitions = data.get("layers")
+    if not isinstance(definitions, list) or not definitions:
+        report(f"{field}.layers", "must be a nonempty ordered sequence; background excluded", logging.WARNING)
+        invalid = True
+        definitions = []
+
+    layers: list[BackgroundLayerResource] = []
+    for index, definition in enumerate(definitions):
+        layer_field = f"{field}.layers[{index}]"
+        if not isinstance(definition, dict):
+            report(layer_field, "must be a mapping; background excluded", logging.WARNING)
+            invalid = True
+            continue
+        _unknown_fields(definition, {"image", "method", "opacity", "slices", "scale", "anchor"}, layer_field, report)
+        opacity = _parse_layer_opacity(definition, layer_field, "background", report)
+        if opacity is None:
+            invalid = True
+            continue
+        method = definition.get("method", "cover")
+        if not isinstance(method, str) or method not in {"contain", "cover", "nine-slice", "anchor"}:
+            report(
+                f"{layer_field}.method",
+                "must be 'contain', 'cover', 'nine-slice', or 'anchor'; background excluded",
+                logging.WARNING,
+            )
+            invalid = True
+            continue
+        nine_slice, scale, anchor, valid = _parse_layer_transformation(
+            definition, method, layer_field, "background", report
+        )
+        if not valid:
+            invalid = True
+            continue
+        try:
+            image_path = _manifest_path(directory, definition.get("image"), {".png"})
+            image_size = _validate_image_metadata(image_path, "background")
+        except Exception as error:
+            report(f"{layer_field}.image", f"is invalid; background excluded: {error}", logging.WARNING)
+            invalid = True
+            continue
+        if nine_slice is not None and (
+            nine_slice.left + nine_slice.right > image_size[0] or nine_slice.top + nine_slice.bottom > image_size[1]
+        ):
+            report(
+                f"{layer_field}.slices",
+                f"boundaries overlap or exceed the {image_size[0]} x {image_size[1]} image; background excluded",
+                logging.WARNING,
+            )
+            invalid = True
+            continue
+        layers.append(BackgroundLayerResource(image_path, method, nine_slice, scale, anchor, opacity=opacity))
+
+    if invalid or len(layers) != len(definitions):
+        return None
+    text_color = (
+        _parse_palette_preference(data["text_color"], f"{field}.text_color", report) if "text_color" in data else None
+    )
+    decoration_color = (
+        _parse_palette_preference(data["decoration_color"], f"{field}.decoration_color", report)
+        if "decoration_color" in data
+        else None
+    )
+    return BackgroundResource(identifier, None, is_bundled, tuple(layers), text_color, decoration_color, manifest)
+
+
+def load_background_manifest(path: str | Path) -> BackgroundResource:
+    """Validate one explicit background manifest without discovering installed assets."""
+    manifest = Path(path)
+    diagnostics: list[str] = []
+
+    def report(field: str, message: str, severity: int = logging.WARNING) -> None:
+        diagnostics.append(f"{field}: {message}")
+        _LOGGER.warning("%s: %s", field, message)
+
+    try:
+        data = _read_manifest(manifest)
+    except (OSError, UnicodeError, yaml.YAMLError, ValueError) as error:
+        raise ValueError(f"{manifest}: cannot read background manifest: {error}") from error
+    resource = _parse_background_manifest(manifest.parent, manifest, data, False, report)
+    if resource is None:
+        raise ValueError("; ".join(diagnostics) or f"{manifest}: invalid background manifest")
+    return resource
+
+
 def discover_backgrounds(
     bundled_root: AssetPath,
     custom_root: Path,
     report: Report,
 ) -> dict[str, object]:
-    from .config import BackgroundLayerResource, BackgroundResource
+    from .config import BackgroundResource
 
     candidates: list[tuple[str, BackgroundResource, bool, str]] = []
     bundled_claims: dict[str, list[str]] = defaultdict(list)
@@ -286,114 +409,9 @@ def discover_backgrounds(
                 identifier = data.get("id")
                 if is_bundled and valid_identifier(identifier) and identifier != "none":
                     bundled_claims[identifier].append(field)
-                _unknown_fields(data, {"format", "id", "layers", "text_color", "decoration_color"}, field, report)
-                invalid = False
-                if "image" in data:
-                    report(
-                        f"{field}.image",
-                        "is obsolete; packaged backgrounds require a nonempty layers sequence",
-                        logging.WARNING,
-                    )
-                    invalid = True
-                if type(data.get("format")) is not int or data.get("format") != 1:
-                    report(
-                        f"{field}.format",
-                        "must be the supported integer manifest version 1; background excluded",
-                        logging.WARNING,
-                    )
-                    invalid = True
-                if not valid_identifier(identifier):
-                    report(f"{field}.id", "must be a nonempty ASCII identifier; background excluded", logging.WARNING)
-                    invalid = True
-                definitions = data.get("layers")
-                if not isinstance(definitions, list) or not definitions:
-                    report(
-                        f"{field}.layers", "must be a nonempty ordered sequence; background excluded", logging.WARNING
-                    )
-                    invalid = True
-                    definitions = []
-
-                layers: list[BackgroundLayerResource] = []
-                for index, definition in enumerate(definitions):
-                    layer_field = f"{field}.layers[{index}]"
-                    if not isinstance(definition, dict):
-                        report(layer_field, "must be a mapping; background excluded", logging.WARNING)
-                        invalid = True
-                        continue
-                    _unknown_fields(
-                        definition, {"image", "method", "opacity", "slices", "scale", "anchor"}, layer_field, report
-                    )
-                    opacity = _parse_layer_opacity(definition, layer_field, "background", report)
-                    if opacity is None:
-                        invalid = True
-                        continue
-                    method = definition.get("method", "cover")
-                    if not isinstance(method, str) or method not in {"contain", "cover", "nine-slice", "anchor"}:
-                        report(
-                            f"{layer_field}.method",
-                            "must be 'contain', 'cover', 'nine-slice', or 'anchor'; background excluded",
-                            logging.WARNING,
-                        )
-                        invalid = True
-                        continue
-                    nine_slice, scale, anchor, valid = _parse_layer_transformation(
-                        definition, method, layer_field, "background", report
-                    )
-                    if not valid:
-                        invalid = True
-                        continue
-                    try:
-                        image_path = _manifest_path(directory, definition.get("image"), {".png"})
-                        image_size = _validate_image_metadata(image_path, "background")
-                    except Exception as error:
-                        report(f"{layer_field}.image", f"is invalid; background excluded: {error}", logging.WARNING)
-                        invalid = True
-                        continue
-                    if nine_slice is not None and (
-                        nine_slice.left + nine_slice.right > image_size[0]
-                        or nine_slice.top + nine_slice.bottom > image_size[1]
-                    ):
-                        report(
-                            f"{layer_field}.slices",
-                            f"boundaries overlap or exceed the {image_size[0]} x {image_size[1]} image; "
-                            "background excluded",
-                            logging.WARNING,
-                        )
-                        invalid = True
-                        continue
-                    layers.append(
-                        BackgroundLayerResource(image_path, method, nine_slice, scale, anchor, opacity=opacity)
-                    )
-
-                if invalid or len(layers) != len(definitions):
-                    return
-                text_color = (
-                    _parse_palette_preference(data["text_color"], f"{field}.text_color", report)
-                    if "text_color" in data
-                    else None
-                )
-                decoration_color = (
-                    _parse_palette_preference(data["decoration_color"], f"{field}.decoration_color", report)
-                    if "decoration_color" in data
-                    else None
-                )
-                resource = BackgroundResource(
-                    identifier,
-                    None,
-                    is_bundled,
-                    tuple(layers),
-                    text_color,
-                    decoration_color,
-                    manifest,
-                )
-                if identifier == "none":
-                    report(
-                        f"{field}.id",
-                        "reserved identifier 'none' cannot be registered; background excluded",
-                        logging.WARNING,
-                    )
-                    return
-                _validate_candidate(resource, identifier, is_bundled, candidates, field)
+                resource = _parse_background_manifest(directory, manifest, data, is_bundled, report)
+                if resource is not None:
+                    _validate_candidate(resource, identifier, is_bundled, candidates, field)
                 return
             for child in _children(directory, report, "backgrounds"):
                 if _is_link(child, report, "backgrounds"):
@@ -924,4 +942,11 @@ def discover_fonts(
     return _register_candidates(candidates, bundled_claims, "fonts", report)
 
 
-__all__ = ["discover_backgrounds", "discover_decorations", "discover_fonts", "parse_font_faces", "valid_identifier"]
+__all__ = [
+    "discover_backgrounds",
+    "discover_decorations",
+    "discover_fonts",
+    "load_background_manifest",
+    "parse_font_faces",
+    "valid_identifier",
+]
