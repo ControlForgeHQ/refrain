@@ -1,10 +1,13 @@
 """Generate experimental neutral handmade-paper layers beside this script.
 
 Requires NumPy and Pillow. Component generation order is retained from
-generate_original.py; TEXTURE_SCALE=1 retains the previous layered pixels.
+generate_original.py. Each component has an independent spatial scale; blur
+radii are literal native canvas pixels and do not scale with geometry.
 Only negative tonal contributions become black RGBA alpha; highlights and the
 original chromatic adjustment are omitted.
 This layered alpha composition deliberately does not reproduce the original RGB.
+After successful artwork generation, create background.yaml if absent; --yaml
+writes or overwrites it without prompting. Otherwise preserve an existing manifest.
 """
 
 import argparse
@@ -14,34 +17,44 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-# General: native canvas pixels; scale affects texture geometry, not the canvas.
+# General: fixed native canvas pixels and deterministic random seed.
 CANVAS_SIZE = (3840, 2400)
 RANDOM_SEED = 302777
-TEXTURE_SCALE = 2.5
+
+# Spatial scales: component geometry and padding; counts use inverse-square scaling.
+# Tooth field spacing and relief offsets scale together; grain remains per-pixel.
+PULP_SCALE = 1.5
+FIBRE_SCALE = 2.0
+MOTTLE_SCALE = 1.5
+TOOTH_SCALE = 1.0
 
 # Base: opaque 8-bit RGB.
 BASE_RGB = (245, 241, 226)
 
-# Short pulp fibres: counts at scale 1; native pixels, radians, tonal levels.
+# Short pulp fibres: counts and geometry at scale 1; radians and tonal levels.
+# Blur is in native canvas pixels, independent of spatial scale.
 PULP_COUNT = 30200
 PULP_LENGTH_RANGE = (10, 47)
 PULP_WIDTH_RANGE = (2, 5)
 PULP_ANGLE_RANGE = (-3.14, 3.14)
 PULP_TONAL_RANGE = (-21, 14)
-PULP_BLUR_RADIUS = 0.24
+PULP_BLUR_RADIUS = 0.60
 
-# Long fibres: counts at scale 1; native pixels, radians, tonal levels.
+# Long fibres: counts and geometry at scale 1; radians and tonal levels.
+# Blur is in native canvas pixels, independent of spatial scale.
 FIBRE_COUNT = 2900
-FIBRE_LENGTH_RANGE = (30, 82)
-FIBRE_WIDTH_RANGE = (2, 4)
+FIBRE_LENGTH_RANGE = (30, 70)
+FIBRE_WIDTH_RANGE = (1, 3)
 FIBRE_ANGLE_RANGE = (-3.14, 3.14)
 FIBRE_TONAL_RANGE = (-24, 12)
-FIBRE_BLUR_RADIUS = 0.28
-# Mottling: counts at scale 1; native pixel radii and blur; x/y proportions.
+FIBRE_BLUR_RADIUS = 0.70
+
+# Mottling: counts and radii at scale 1; x/y proportions and tonal levels.
+# Blur is in native canvas pixels, independent of spatial scale.
 MOTTLE_COUNT = 24000
 MOTTLE_RADIUS_RANGE = (0.6, 3.2)
 MOTTLE_TONAL_RANGE = (-14, 9)
-MOTTLE_BLUR_RADIUS = 0.28
+MOTTLE_BLUR_RADIUS = 0.70
 MOTTLE_SHAPE = (1.0, 1.0)
 
 # Paper tooth: x/y spacing and relief offsets in native pixels at scale 1.
@@ -60,7 +73,7 @@ TOOTH_AMPLITUDE = 1.05
 # Grain: per-pixel tonal amplitude; deliberately independent of spatial scale.
 GRAIN_AMPLITUDE = 0.48
 
-# Manifest: integer opacity percentages; only written on request with --yaml.
+# Manifest: integer opacity percentages; create if absent, overwrite with --yaml.
 BASE_OPACITY = 100
 TOOTH_OPACITY = 100
 PULP_OPACITY = 100
@@ -89,12 +102,11 @@ def light(height, dx=1, dy=2):
     return 0.35 * (left - height) + 0.65 * (upper - height)
 
 
-def marks(rng, count, lengths, widths, angles, tones, soft=0.0):
-    """Render many short curved deposits without repeating a texture tile."""
-    count = max(0, round(count / TEXTURE_SCALE**2))
-    lengths = tuple(value * TEXTURE_SCALE for value in lengths)
-    widths = tuple(max(1, round(value * TEXTURE_SCALE)) for value in widths)
-    soft *= TEXTURE_SCALE
+def marks(rng, count, lengths, widths, angles, tones, scale, soft=0.0):
+    """Scale curved deposits and their density, keeping blur in native pixels."""
+    count = max(0, round(count / scale**2))
+    lengths = tuple(value * scale for value in lengths)
+    widths = tuple(max(1, round(value * scale)) for value in widths)
     spans = rng.uniform(*lengths, count)
     directions = rng.uniform(*angles, count)
     xs = rng.uniform(-lengths[1], W + lengths[1], count)
@@ -121,11 +133,11 @@ def marks(rng, count, lengths, widths, angles, tones, soft=0.0):
     return np.asarray(image).astype(np.float32) - 128
 
 
-def dots(rng, count, radius, tone, soft, shape=(1.0, 1.0)):
-    count = max(0, round(count / TEXTURE_SCALE**2))
-    radius = tuple(value * TEXTURE_SCALE for value in radius)
-    soft *= TEXTURE_SCALE
-    padding = 6 * TEXTURE_SCALE
+def dots(rng, count, radius, tone, soft, scale, shape=(1.0, 1.0)):
+    """Scale mottling radii, density, and padding, keeping blur in native pixels."""
+    count = max(0, round(count / scale**2))
+    radius = tuple(value * scale for value in radius)
+    padding = 6 * scale
     x = rng.uniform(-padding, W + padding, count)
     y = rng.uniform(-padding, H + padding, count)
     r = rng.uniform(*radius, count)
@@ -142,10 +154,10 @@ def dots(rng, count, radius, tone, soft, shape=(1.0, 1.0)):
 def paper_tooth(rng):
     # Scale the field and sample offsets together: the relief difference then
     # spans the same fraction of a ridge, retaining approximately its strength.
-    primary = tuple(value * TEXTURE_SCALE for value in TOOTH_PRIMARY_SPACING)
-    secondary = tuple(value * TEXTURE_SCALE for value in TOOTH_SECONDARY_SPACING)
-    fine = tuple(value * TEXTURE_SCALE for value in TOOTH_FINE_SPACING)
-    dx, dy = (max(1, round(value * TEXTURE_SCALE)) for value in TOOTH_RELIEF_OFFSETS)
+    primary = tuple(value * TOOTH_SCALE for value in TOOTH_PRIMARY_SPACING)
+    secondary = tuple(value * TOOTH_SCALE for value in TOOTH_SECONDARY_SPACING)
+    fine = tuple(value * TOOTH_SCALE for value in TOOTH_FINE_SPACING)
+    dx, dy = (max(1, round(value * TOOTH_SCALE)) for value in TOOTH_RELIEF_OFFSETS)
     noise = field(rng, *primary) + TOOTH_SECONDARY_WEIGHT * field(rng, *secondary)
     relief = 1 - np.tanh(TOOTH_RIDGE_SHARPNESS * np.abs(noise))
     return TOOTH_AMPLITUDE * (
@@ -157,16 +169,38 @@ def paper_tooth(rng):
 
 def texture_layers():
     """Generate components in their original RNG order, not composition order."""
-    if not np.isfinite(TEXTURE_SCALE) or TEXTURE_SCALE <= 0:
-        raise ValueError("TEXTURE_SCALE must be finite and greater than zero")
+    for name, scale in (
+        ("PULP_SCALE", PULP_SCALE),
+        ("FIBRE_SCALE", FIBRE_SCALE),
+        ("MOTTLE_SCALE", MOTTLE_SCALE),
+        ("TOOTH_SCALE", TOOTH_SCALE),
+    ):
+        if not np.isfinite(scale) or scale <= 0:
+            raise ValueError(f"{name} must be finite and greater than zero")
     rng = np.random.default_rng(RANDOM_SEED)
     pulp = marks(
-        rng, PULP_COUNT, PULP_LENGTH_RANGE, PULP_WIDTH_RANGE, PULP_ANGLE_RANGE, PULP_TONAL_RANGE, PULP_BLUR_RADIUS
+        rng,
+        PULP_COUNT,
+        PULP_LENGTH_RANGE,
+        PULP_WIDTH_RANGE,
+        PULP_ANGLE_RANGE,
+        PULP_TONAL_RANGE,
+        PULP_SCALE,
+        PULP_BLUR_RADIUS,
     )
     longer = marks(
-        rng, FIBRE_COUNT, FIBRE_LENGTH_RANGE, FIBRE_WIDTH_RANGE, FIBRE_ANGLE_RANGE, FIBRE_TONAL_RANGE, FIBRE_BLUR_RADIUS
+        rng,
+        FIBRE_COUNT,
+        FIBRE_LENGTH_RANGE,
+        FIBRE_WIDTH_RANGE,
+        FIBRE_ANGLE_RANGE,
+        FIBRE_TONAL_RANGE,
+        FIBRE_SCALE,
+        FIBRE_BLUR_RADIUS,
     )
-    mottles = dots(rng, MOTTLE_COUNT, MOTTLE_RADIUS_RANGE, MOTTLE_TONAL_RANGE, MOTTLE_BLUR_RADIUS, MOTTLE_SHAPE)
+    mottles = dots(
+        rng, MOTTLE_COUNT, MOTTLE_RADIUS_RANGE, MOTTLE_TONAL_RANGE, MOTTLE_BLUR_RADIUS, MOTTLE_SCALE, MOTTLE_SHAPE
+    )
     tooth = paper_tooth(rng)
     grain = GRAIN_AMPLITUDE * rng.standard_normal((H, W), dtype=np.float32)
     return (
@@ -206,15 +240,7 @@ def manifest_text() -> str:
 
 
 def write_manifest(path: Path) -> None:
-    """Keep an existing manifest unless its replacement is explicitly confirmed."""
-    if path.exists():
-        try:
-            answer = input(f"Overwrite {path.name}? [y/N] ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
-            print(f"Retained {path.name}")
-            return
+    """Write or overwrite the manifest without prompting; the caller sets policy."""
     path.write_text(manifest_text(), encoding="utf-8")
     print(f"Generated {path.name}")
 
@@ -222,7 +248,9 @@ def write_manifest(path: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
-        "--yaml", action="store_true", help="write background.yaml; ask before overwriting an existing manifest"
+        "--yaml",
+        action="store_true",
+        help="write/overwrite background.yaml without prompting (created automatically if absent)",
     )
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
@@ -233,8 +261,9 @@ def main() -> int:
         print("Generated base.png")
         for filename, contribution in layers:
             save_texture(directory / filename, contribution)
-        if args.yaml:
-            write_manifest(directory / "background.yaml")
+        manifest = directory / "background.yaml"
+        if args.yaml or not manifest.exists():
+            write_manifest(manifest)
     except (OSError, ValueError, MemoryError) as error:
         print(f"{parser.prog}: error: {error}", file=sys.stderr)
         return 1
