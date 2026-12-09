@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFilter
 # General: native canvas pixels; scale affects texture geometry, not the canvas.
 CANVAS_SIZE = (3840, 2400)
 RANDOM_SEED = 302777
-TEXTURE_SCALE = 3.0
+TEXTURE_SCALE = 2.5
 
 # Base: opaque 8-bit RGB.
 BASE_RGB = (245, 241, 226)
@@ -28,7 +28,7 @@ PULP_LENGTH_RANGE = (10, 47)
 PULP_WIDTH_RANGE = (2, 5)
 PULP_ANGLE_RANGE = (-3.14, 3.14)
 PULP_TONAL_RANGE = (-21, 14)
-PULP_BLUR_RADIUS = 0.60
+PULP_BLUR_RADIUS = 0.24
 
 # Long fibres: counts at scale 1; native pixels, radians, tonal levels.
 FIBRE_COUNT = 2900
@@ -36,13 +36,12 @@ FIBRE_LENGTH_RANGE = (30, 82)
 FIBRE_WIDTH_RANGE = (2, 4)
 FIBRE_ANGLE_RANGE = (-3.14, 3.14)
 FIBRE_TONAL_RANGE = (-24, 12)
-FIBRE_BLUR_RADIUS = 0.7
-
+FIBRE_BLUR_RADIUS = 0.28
 # Mottling: counts at scale 1; native pixel radii and blur; x/y proportions.
 MOTTLE_COUNT = 24000
 MOTTLE_RADIUS_RANGE = (0.6, 3.2)
 MOTTLE_TONAL_RANGE = (-14, 9)
-MOTTLE_BLUR_RADIUS = 0.7
+MOTTLE_BLUR_RADIUS = 0.28
 MOTTLE_SHAPE = (1.0, 1.0)
 
 # Paper tooth: x/y spacing and relief offsets in native pixels at scale 1.
@@ -62,12 +61,12 @@ TOOTH_AMPLITUDE = 1.05
 GRAIN_AMPLITUDE = 0.48
 
 # Manifest: integer opacity percentages; only written on request with --yaml.
-BASE_OPACITY = 0
+BASE_OPACITY = 100
 TOOTH_OPACITY = 100
 PULP_OPACITY = 100
 FIBRE_OPACITY = 100
 MOTTLE_OPACITY = 100
-GRAIN_OPACITY = 0
+GRAIN_OPACITY = 100
 
 W, H = SIZE = CANVAS_SIZE
 
