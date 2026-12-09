@@ -3,8 +3,10 @@
 Requires NumPy and Pillow. Component generation order is retained from
 generate_original.py. Each component has an independent spatial scale; blur
 radii are literal native canvas pixels and do not scale with geometry.
-Only negative tonal contributions become black RGBA alpha; highlights and the
-original chromatic adjustment are omitted.
+Negative tonal contributions become black RGBA alpha; positive contributions
+become white RGBA alpha relative to the ivory base's headroom to white.
+Highlight and shadow strengths are independently tunable; the original chromatic
+adjustment remains omitted.
 This layered alpha composition deliberately does not reproduce the original RGB.
 After successful artwork generation, create background.yaml if absent; --yaml
 writes or overwrites it without prompting. Otherwise preserve an existing manifest.
@@ -16,6 +18,10 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+
+# Tonal strengths: finite nonnegative multipliers; zero disables that contribution.
+HIGHLIGHT_STRENGTH = 1.0
+SHADOW_STRENGTH = 1.0
 
 # General: fixed native canvas pixels and deterministic random seed.
 CANVAS_SIZE = (3840, 2400)
@@ -213,9 +219,26 @@ def texture_layers():
 
 
 def save_texture(path: Path, contribution: np.ndarray) -> None:
-    """Encode negative tonal magnitude directly in 8-bit alpha (nearest even)."""
+    """Encode shadows as black and highlights as white, with nearest-even alpha."""
+    for name, strength in (
+        ("HIGHLIGHT_STRENGTH", HIGHLIGHT_STRENGTH),
+        ("SHADOW_STRENGTH", SHADOW_STRENGTH),
+    ):
+        if not np.isfinite(strength) or strength < 0:
+            raise ValueError(f"{name} must be finite and nonnegative")
     pixels = np.zeros((H, W, 4), dtype=np.uint8)
-    pixels[:, :, 3] = np.rint(np.clip(-contribution, 0, 255)).astype(np.uint8)
+    # Preserve the existing direct shadow-alpha mapping at strength 1.
+    pixels[:, :, 3] = np.rint(np.clip(-contribution * SHADOW_STRENGTH, 0, 255)).astype(np.uint8)
+    if HIGHLIGHT_STRENGTH > 0:
+        highlights = contribution > 0
+        # White alpha lifts the base by alpha / 255 times its remaining headroom.
+        # A single alpha cannot give equal RGB increments over a coloured base;
+        # use mean RGB headroom as a neutral brightness reference. Earlier layers
+        # and manifest opacity affect the actual lift in the final composition.
+        headroom = max(1.0, 255.0 - float(np.mean(BASE_RGB)))
+        alpha = np.rint(np.clip(contribution[highlights] * HIGHLIGHT_STRENGTH * (255.0 / headroom), 0, 255))
+        pixels[highlights, :3] = 255
+        pixels[highlights, 3] = alpha.astype(np.uint8)
     with Image.fromarray(pixels) as image:
         image.save(path, compress_level=7)
     print(f"Generated {path.name}")
