@@ -1,0 +1,5 @@
+format: 1
+id: canvas
+layers:
+  - image: "canvas.png"
+    method: cover

@@ -1,0 +1,15 @@
+format: 1
+id: handmade-paper
+layers:
+  - image: base.png
+    opacity: 100
+  - image: tooth.png
+    opacity: 100
+  - image: pulp.png
+    opacity: 100
+  - image: fibres.png
+    opacity: 100
+  - image: mottling.png
+    opacity: 100
+  - image: grain.png
+    opacity: 100
