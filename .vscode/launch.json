@@ -1,0 +1,37 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Refrain: Viewer (headless)",
+            "type": "debugpy",
+            "request": "launch",
+            "code": "from pathlib import Path; from refrain.viewer import main; Path('.local').mkdir(exist_ok=True); raise SystemExit(main(['--render-as', '@default', '--output', '.local/preview.png']))",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "Refrain: Application",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "refrain",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "Refrain: Image server",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "refrain.image_server",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "Refrain: Viewer (window)",
+            "type": "debugpy",
+            "request": "launch",
+            "code": "from refrain.viewer import main; raise SystemExit(main())",
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal"
+        }
+    ]
+}
